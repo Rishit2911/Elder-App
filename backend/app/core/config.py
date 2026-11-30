@@ -1,5 +1,10 @@
-from typing import List
+import os
+from typing import List, Optional
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_ENV_FILE = os.path.join(_BACKEND_DIR, ".env")
 
 
 class Settings(BaseSettings):
@@ -7,7 +12,7 @@ class Settings(BaseSettings):
     Central Application Configuration loaded from environment variables.
     """
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(_ENV_FILE, ".env"),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore"
@@ -37,18 +42,27 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
     # PostgreSQL Database Settings
-    POSTGRES_USER: str = "postgres"
-    POSTGRES_PASSWORD: str = "password"
+    POSTGRES_USER: str = "seniorcare_admin"
+    POSTGRES_PASSWORD: str = ""
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
-    POSTGRES_DB: str = "elderly_seva_db"
+    POSTGRES_DB: str = "seniorcare_db"
 
-    @property
-    def DATABASE_URL(self) -> str:
-        return (
-            f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
-            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
-        )
+    # Fully assembled or overridden async database URL
+    DATABASE_URL: Optional[str] = None
+
+    @model_validator(mode="after")
+    def assemble_database_url(self) -> "Settings":
+        if not self.DATABASE_URL:
+            if not self.POSTGRES_PASSWORD:
+                raise ValueError(
+                    "PostgreSQL password missing: please configure POSTGRES_PASSWORD or DATABASE_URL in backend/.env"
+                )
+            self.DATABASE_URL = (
+                f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
+                f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
+            )
+        return self
 
     # Redis & Celery (optional – not required for core auth/data features)
     REDIS_URL: str = "redis://localhost:6379/0"

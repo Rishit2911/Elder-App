@@ -6,6 +6,7 @@ import '../../../data/models/user_model.dart';
 import '../../auth/login_screen.dart';
 import '../../caregiver/caregiver_dashboard_screen.dart';
 import '../../family/family_dashboard_screen.dart';
+import '../subscriptions/subscription_management_screen.dart';
 
 class SeniorSettingsScreen extends StatefulWidget {
   const SeniorSettingsScreen({super.key});
@@ -238,6 +239,19 @@ class _SeniorSettingsScreenState extends State<SeniorSettingsScreen> {
                           setState(() {
                             _fallDetectionActive = val;
                           });
+                        },
+                      ),
+                      const Divider(height: 1),
+                      ListTile(
+                        leading: const Icon(Icons.workspace_premium_rounded, color: Color(0xFFD97706)),
+                        title: const Text('Care Membership & Billing', style: TextStyle(fontWeight: FontWeight.w700)),
+                        subtitle: const Text('Gold Care Plan Active • View renewal and receipts'),
+                        trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => const SubscriptionManagementScreen()),
+                          );
                         },
                       ),
                       const Divider(height: 1),

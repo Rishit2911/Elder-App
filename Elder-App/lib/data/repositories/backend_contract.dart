@@ -145,3 +145,60 @@ abstract class EmergencyRepository {
   Future<List<DoctorModel>> getDoctors();
 }
 
+abstract class AssistantRepository {
+  /// INTEGRATION POINT: POST /api/v1/assistant/chat
+  /// Body: { "message": "...", "language": "hi" }
+  Future<Map<String, dynamic>> chatWithAssistant({
+    required String message,
+    String language = 'hi',
+  });
+
+  /// INTEGRATION POINT: GET /api/v1/assistant/history
+  Future<List<Map<String, dynamic>>> getChatHistory({
+    String? seniorId,
+    String? sessionId,
+  });
+
+  /// INTEGRATION POINT: DELETE /api/v1/assistant/history
+  Future<bool> clearChatHistory({
+    String? seniorId,
+    String? sessionId,
+  });
+}
+
+abstract class SubscriptionRepository {
+  /// INTEGRATION POINT: GET /api/v1/subscriptions/plans
+  Future<List<Map<String, dynamic>>> getSubscriptionPlans();
+
+  /// INTEGRATION POINT: GET /api/v1/subscriptions/current
+  Future<Map<String, dynamic>> getCurrentSubscription();
+
+  /// INTEGRATION POINT: POST /api/v1/payments/create-order
+  /// Body: { "plan_code": "...", "amount_inr": 999.0, "currency": "INR", "billing_interval": "monthly" }
+  Future<Map<String, dynamic>> createPaymentOrder({
+    required String planCode,
+    required double amountInr,
+    required String billingInterval,
+  });
+
+  /// INTEGRATION POINT: POST /api/v1/payments/verify
+  /// Body: { "gateway_order_id": "...", "gateway_payment_id": "...", "gateway_signature": "...", "plan_code": "..." }
+  Future<Map<String, dynamic>> verifyPaymentSignature({
+    required String orderId,
+    required String paymentId,
+    required String signature,
+    required String planCode,
+  });
+
+  /// INTEGRATION POINT: POST /api/v1/subscriptions/cancel
+  /// Body: { "subscription_id": "...", "reason": "..." }
+  Future<bool> cancelSubscription({
+    required String subscriptionId,
+    String? reason,
+  });
+
+  /// INTEGRATION POINT: GET /api/v1/payments/history
+  Future<List<Map<String, dynamic>>> getPaymentHistory();
+}
+
+

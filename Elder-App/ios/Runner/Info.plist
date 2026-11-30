@@ -4,6 +4,10 @@
 <dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Elderly Seva uses your microphone for voice assistance with RAM AI.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Elderly Seva uses speech recognition to convert your speech to text for RAM AI assistant.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>

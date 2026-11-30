@@ -196,10 +196,44 @@ class ApiService {
         'message': message,
         'language': language,
       });
-      final res = await http.post(uri, headers: _headers, body: body).timeout(const Duration(seconds: 4));
+      final res = await http.post(uri, headers: _headers, body: body).timeout(const Duration(seconds: 5));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] chatWithAssistant error: $e');
+      rethrow;
+    }
+  }
+
+  /// GET /api/v1/assistant/history
+  /// Fetches persistent conversation history from the backend if available.
+  Future<Map<String, dynamic>> getChatHistory({String? seniorId, String? sessionId}) async {
+    try {
+      final queryParams = <String, String>{
+        if (seniorId != null) 'senior_id': seniorId,
+        if (sessionId != null) 'session_id': sessionId,
+      };
+      final uri = Uri.parse('$baseUrl/assistant/history').replace(queryParameters: queryParams.isEmpty ? null : queryParams);
+      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 4));
+      return _parseResponse(res);
+    } catch (e) {
+      debugPrint('[ApiService] getChatHistory error (may be pending backend implementation): $e');
+      rethrow;
+    }
+  }
+
+  /// DELETE /api/v1/assistant/history
+  /// Clears conversation history for the current session or senior.
+  Future<Map<String, dynamic>> clearChatHistory({String? seniorId, String? sessionId}) async {
+    try {
+      final uri = Uri.parse('$baseUrl/assistant/history');
+      final body = jsonEncode({
+        if (seniorId != null) 'senior_id': seniorId,
+        if (sessionId != null) 'session_id': sessionId,
+      });
+      final res = await http.delete(uri, headers: _headers, body: body).timeout(const Duration(seconds: 4));
+      return _parseResponse(res);
+    } catch (e) {
+      debugPrint('[ApiService] clearChatHistory error (may be pending backend implementation): $e');
       rethrow;
     }
   }

@@ -1,7 +1,11 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/circular_sos_button.dart';
+import '../../../data/models/chat_message_model.dart';
 import '../../../data/services/api_service.dart';
+import '../../../data/services/speech_service.dart';
 
 class AIAssistantScreen extends StatefulWidget {
   const AIAssistantScreen({super.key});
@@ -10,67 +14,316 @@ class AIAssistantScreen extends StatefulWidget {
   State<AIAssistantScreen> createState() => _AIAssistantScreenState();
 }
 
-class _AIAssistantScreenState extends State<AIAssistantScreen> {
+class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTickerProviderStateMixin {
   final TextEditingController _textController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
   final ApiService _api = ApiService();
+  final SpeechService _speech = SpeechService();
+
+  late AnimationController _pulseController;
+  late Animation<double> _pulseAnimation;
+
   bool _isLoading = false;
-  final List<Map<String, String>> _messages = [
-    {
-      'sender': 'assistant',
-      'text': 'नमस्ते दादाजी! I am RAM, your personal AI care companion. How can I help you today? You can ask about your medicines, health readings, or upcoming family visits.',
-    },
-  ];
   bool _isListening = false;
+  bool _autoReadoutEnabled = true;
+  String? _currentlySpeakingId;
+
+  final List<ChatMessageModel> _messages = [];
 
   final List<String> _quickPrompts = [
     'Did I take my morning medicine?',
     'What was my last BP reading?',
     'When is my next doctor visit?',
-    'When is Rajesh visiting?',
+    'Emergency helpline numbers',
+    'कॉल परिवार (Call family)',
   ];
 
   @override
+  void initState() {
+    super.initState();
+    _initPulseAnimation();
+    _initSpeechEngine();
+    _loadInitialHistory();
+  }
+
+  void _initPulseAnimation() {
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1000),
+    )..repeat(reverse: true);
+
+    _pulseAnimation = Tween<double>(begin: 1.0, end: 1.25).animate(
+      CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
+    );
+  }
+
+  Future<void> _initSpeechEngine() async {
+    await _speech.initialize();
+
+    _speech.onSpeakingStarted = () {
+      if (mounted) setState(() {});
+    };
+
+    _speech.onSpeakingCompleted = () {
+      if (mounted) {
+        setState(() {
+          _currentlySpeakingId = null;
+        });
+      }
+    };
+  }
+
+  void _loadInitialHistory() {
+    // Welcoming elderly-friendly initial greeting
+    _messages.add(
+      ChatMessageModel(
+        id: 'msg-welcome-0',
+        text: 'नमस्ते दादाजी! I am RAM, your personal AI healthcare companion. '
+            'You can ask me about your medicines, blood pressure, doctor visits, '
+            'or press the microphone to talk to me in Hindi or English.',
+        sender: MessageSender.assistant,
+        timestamp: DateTime.now().subtract(const Duration(minutes: 1)),
+        intent: 'greeting',
+      ),
+    );
+  }
+
+  @override
   void dispose() {
+    _pulseController.dispose();
     _textController.dispose();
+    _scrollController.dispose();
+    _speech.stopSpeaking();
+    _speech.stopListening();
     super.dispose();
   }
 
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent + 60,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
   Future<void> _sendQuery(String query) async {
-    if (query.trim().isEmpty) return;
+    final cleanQuery = query.trim();
+    if (cleanQuery.isEmpty) return;
+
+    // Stop active TTS or STT
+    await _speech.stopSpeaking();
+    if (_isListening) {
+      await _speech.stopListening();
+      setState(() => _isListening = false);
+    }
+
+    final userMsg = ChatMessageModel(
+      id: 'user-${DateTime.now().millisecondsSinceEpoch}',
+      text: cleanQuery,
+      sender: MessageSender.user,
+      timestamp: DateTime.now(),
+      status: MessageDeliveryStatus.sent,
+    );
 
     setState(() {
-      _messages.add({'sender': 'user', 'text': query});
+      _messages.add(userMsg);
       _textController.clear();
       _isLoading = true;
     });
+    _scrollToBottom();
 
     try {
-      final res = await _api.chatWithAssistant(message: query);
-      final reply = res['reply_text'] ?? res['response_text'] ?? 'नमस्ते दादाजी! Your request has been processed.';
+      // 1. Call Backend FastAPI Assistant Endpoint: POST /api/v1/assistant/chat
+      final res = await _api.chatWithAssistant(message: cleanQuery);
+      final replyText = res['reply_text'] ??
+          res['response_text'] ??
+          'नमस्ते दादाजी! Your request has been recorded.';
+      final intent = res['detected_intent']?.toString();
+      final audioUrl = res['audio_tts_url']?.toString();
+
+      final assistantMsg = ChatMessageModel(
+        id: 'ram-${DateTime.now().millisecondsSinceEpoch}',
+        text: replyText.toString(),
+        sender: MessageSender.assistant,
+        timestamp: DateTime.now(),
+        intent: intent,
+        audioTtsUrl: audioUrl,
+      );
+
       if (!mounted) return;
       setState(() {
-        _messages.add({'sender': 'assistant', 'text': reply.toString()});
+        _messages.add(assistantMsg);
         _isLoading = false;
       });
-    } catch (e) {
-      // Graceful fallback to offline heuristic if network fails
-      String answer = 'I checked your profile: ';
-      final qLower = query.toLowerCase();
+      _scrollToBottom();
 
-      if (qLower.contains('medicine') || qLower.contains('tablet') || qLower.contains('morning') || qLower.contains('दवाई')) {
-        answer += 'Yes! Your morning Metformin 500mg was logged as taken. Your afternoon dose is at 02:00 PM (after lunch).';
-      } else if (qLower.contains('bp') || qLower.contains('blood pressure') || qLower.contains('reading') || qLower.contains('बीपी')) {
-        answer += 'Your latest blood pressure was recorded at 08:30 AM: 120/80 mmHg, which is in the healthy normal range.';
+      // Read aloud automatically if enabled for senior convenience
+      if (_autoReadoutEnabled) {
+        _speakMessage(assistantMsg);
+      }
+    } catch (e) {
+      debugPrint('[AIAssistantScreen] Backend chat error: $e');
+
+      // Safe contextual elderly fallback when server is unreachable or offline
+      String fallbackAnswer;
+      final qLower = cleanQuery.toLowerCase();
+
+      if (qLower.contains('medicine') ||
+          qLower.contains('tablet') ||
+          qLower.contains('morning') ||
+          qLower.contains('दवाई') ||
+          qLower.contains('दवा')) {
+        fallbackAnswer = 'दादाजी, आपकी सुबह की Metformin 500mg ली जा चुकी है। अगली दवा Atorvastatin 20mg आज रात 8:00 बजे खाने के बाद है।';
+      } else if (qLower.contains('bp') ||
+          qLower.contains('blood pressure') ||
+          qLower.contains('reading') ||
+          qLower.contains('बीपी')) {
+        fallbackAnswer = 'दादाजी, आज सुबह आपका ब्लड प्रेशर 120/80 mmHg रिकॉर्ड किया गया था, जो कि बिल्कुल स्वस्थ सामान्य स्तर पर है।';
+      } else if (qLower.contains('doctor') || qLower.contains('visit') || qLower.contains('डॉक्टर')) {
+        fallbackAnswer = 'दादाजी, आपका अगला परामर्श Dr. Alok Sharma के साथ कल सुबह 11:30 बजे निर्धारित है।';
+      } else if (qLower.contains('emergency') || qLower.contains('sos') || qLower.contains('मदद')) {
+        fallbackAnswer = 'दादाजी, यदि आपको कोई आपातकालीन सहायता चाहिए, तो नीचे दिए गए लाल SOS बटन को दबाएं या 112 डायल करें। हम तुरंत आपके परिवार को सूचित करेंगे।';
       } else {
-        answer += 'नमस्ते दादाजी! मैं आपकी क्या सहायता कर सकता हूँ? आप अपनी दवाई या स्वास्थ्य के बारे में पूछ सकते हैं।';
+        fallbackAnswer = 'नमस्ते दादाजी! मैं RAM हूँ। आपका इंटरनेट कनेक्शन धीमा हो सकता है, लेकिन मैं आपकी सहायता के लिए तैयार हूँ। आप अपनी दवाई, बीपी या डॉक्टर के बारे में पूछ सकते हैं।';
       }
 
+      final fallbackMsg = ChatMessageModel(
+        id: 'ram-offline-${DateTime.now().millisecondsSinceEpoch}',
+        text: fallbackAnswer,
+        sender: MessageSender.assistant,
+        timestamp: DateTime.now(),
+        intent: 'offline_fallback',
+      );
+
       if (!mounted) return;
       setState(() {
-        _messages.add({'sender': 'assistant', 'text': answer});
+        _messages.add(fallbackMsg);
         _isLoading = false;
       });
+      _scrollToBottom();
+
+      if (_autoReadoutEnabled) {
+        _speakMessage(fallbackMsg);
+      }
     }
+  }
+
+  Future<void> _toggleVoiceRecording() async {
+    if (_isListening) {
+      await _speech.stopListening();
+      setState(() => _isListening = false);
+      return;
+    }
+
+    final success = await _speech.startListening(
+      onResult: (spokenText) {
+        setState(() {
+          _textController.text = spokenText;
+        });
+      },
+      onError: (errorMsg) {
+        setState(() => _isListening = false);
+        _showPermissionOrErrorDialog(errorMsg);
+      },
+    );
+
+    if (success) {
+      setState(() => _isListening = true);
+    }
+  }
+
+  void _speakMessage(ChatMessageModel msg) {
+    if (_currentlySpeakingId == msg.id && _speech.isSpeaking) {
+      _speech.stopSpeaking();
+      setState(() => _currentlySpeakingId = null);
+    } else {
+      setState(() => _currentlySpeakingId = msg.id);
+      _speech.speak(msg.text);
+    }
+  }
+
+  void _showPermissionOrErrorDialog(String message) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.mic_off_rounded, color: AppColors.coralRed, size: 28),
+            SizedBox(width: 10),
+            Text('Microphone Notice', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
+          ],
+        ),
+        content: Text(
+          message,
+          style: const TextStyle(fontSize: 15, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('OK', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmClearConversation() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Row(
+          children: [
+            Icon(Icons.delete_outline_rounded, color: AppColors.coralRed, size: 26),
+            SizedBox(width: 8),
+            Text('Clear Conversation?', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          ],
+        ),
+        content: const Text(
+          'Do you want to clear your conversation history with RAM? This will reset the current screen.',
+          style: TextStyle(fontSize: 15, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel', style: TextStyle(color: AppColors.textSecondary, fontWeight: FontWeight.w600)),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.coralRed,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+            onPressed: () async {
+              Navigator.pop(ctx);
+              try {
+                // Call backend clear endpoint if available
+                await _api.clearChatHistory();
+              } catch (_) {}
+
+              if (!mounted) return;
+              setState(() {
+                _messages.clear();
+                _loadInitialHistory();
+                _speech.stopSpeaking();
+              });
+
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Conversation cleared successfully'),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+            },
+            child: const Text('Clear', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -78,82 +331,236 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: const Row(
+        backgroundColor: Colors.white,
+        elevation: 1,
+        titleSpacing: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppColors.navy),
+          onPressed: () => Navigator.pop(context),
+        ),
+        title: Row(
           children: [
-            CircleAvatar(
-              radius: 18,
-              backgroundColor: AppColors.mintGreen,
-              child: Icon(Icons.graphic_eq_rounded, color: Colors.white, size: 20),
-            ),
-            SizedBox(width: 10),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            Stack(
               children: [
-                Text('RAM AI Assistant', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.navy)),
-                Text('Online • Voice & Text Companion', style: TextStyle(fontSize: 11, color: AppColors.mintGreen, fontWeight: FontWeight.w700)),
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AppColors.mintBg,
+                    border: Border.all(color: AppColors.mintGreen, width: 2),
+                  ),
+                  child: const Center(
+                    child: Icon(Icons.psychology_rounded, color: AppColors.mintGreen, size: 26),
+                  ),
+                ),
+                Positioned(
+                  right: 0,
+                  bottom: 0,
+                  child: Container(
+                    width: 12,
+                    height: 12,
+                    decoration: BoxDecoration(
+                      color: AppColors.mintGreen,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 2),
+                    ),
+                  ),
+                ),
               ],
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'RAM AI Assistant',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w900,
+                      color: AppColors.navy,
+                    ),
+                  ),
+                  SizedBox(height: 1),
+                  Text(
+                    'Senior Care • Voice & Vernacular Companion',
+                    style: TextStyle(fontSize: 11.5, color: AppColors.mintGreen, fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded),
-          onPressed: () => Navigator.pop(context),
-        ),
+        actions: [
+          IconButton(
+            tooltip: _autoReadoutEnabled ? 'Voice readout enabled' : 'Voice readout muted',
+            icon: Icon(
+              _autoReadoutEnabled ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+              color: _autoReadoutEnabled ? AppColors.primaryBlue : AppColors.textLight,
+            ),
+            onPressed: () {
+              setState(() {
+                _autoReadoutEnabled = !_autoReadoutEnabled;
+                if (!_autoReadoutEnabled) {
+                  _speech.stopSpeaking();
+                }
+              });
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(_autoReadoutEnabled ? 'Voice readout enabled' : 'Voice readout muted'),
+                  duration: const Duration(seconds: 1),
+                ),
+              );
+            },
+          ),
+          PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert_rounded, color: AppColors.navy),
+            onSelected: (val) {
+              if (val == 'clear') {
+                _confirmClearConversation();
+              } else if (val == 'stop_audio') {
+                _speech.stopSpeaking();
+              }
+            },
+            itemBuilder: (context) => [
+              if (_speech.isSpeaking)
+                const PopupMenuItem(
+                  value: 'stop_audio',
+                  child: Row(
+                    children: [
+                      Icon(Icons.stop_circle_rounded, color: AppColors.coralRed, size: 20),
+                      SizedBox(width: 10),
+                      Text('Stop Voice Readout'),
+                    ],
+                  ),
+                ),
+              const PopupMenuItem(
+                value: 'clear',
+                child: Row(
+                  children: [
+                    Icon(Icons.delete_outline_rounded, color: AppColors.coralRed, size: 20),
+                    SizedBox(width: 10),
+                    Text('Clear Conversation'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
       body: Stack(
         children: [
           Column(
             children: [
-              // Chat conversation list
-              if (_isLoading)
-                const LinearProgressIndicator(color: AppColors.mintGreen, backgroundColor: Colors.transparent),
-              Expanded(
-                child: ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                  itemCount: _messages.length,
-                  itemBuilder: (context, index) {
-                    final msg = _messages[index];
-                    final isUser = msg['sender'] == 'user';
-
-                    return Align(
-                      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        constraints: BoxConstraints(
-                          maxWidth: MediaQuery.of(context).size.width * 0.78,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isUser ? AppColors.primaryBlue : Colors.white,
-                          borderRadius: BorderRadius.circular(18),
-                          border: Border.all(
-                            color: isUser ? AppColors.primaryBlue : AppColors.cardBorder,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withAlpha(8),
-                              blurRadius: 4,
-                            ),
-                          ],
-                        ),
+              // Active voice readout banner
+              if (_speech.isSpeaking)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  color: AppColors.mintBg,
+                  child: Row(
+                    children: [
+                      const Icon(Icons.volume_up_rounded, color: AppColors.mintGreen, size: 20),
+                      const SizedBox(width: 8),
+                      const Expanded(
                         child: Text(
-                          msg['text']!,
+                          'RAM is speaking to you...',
                           style: TextStyle(
-                            fontSize: 15,
-                            height: 1.4,
-                            color: isUser ? Colors.white : AppColors.textPrimary,
-                            fontWeight: isUser ? FontWeight.w600 : FontWeight.w500,
+                            fontSize: 13,
+                            color: Color(0xFF1E6C47),
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
-                    );
-                  },
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          backgroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        onPressed: () {
+                          _speech.stopSpeaking();
+                          setState(() => _currentlySpeakingId = null);
+                        },
+                        icon: const Icon(Icons.stop_rounded, color: AppColors.coralRed, size: 18),
+                        label: const Text('Stop', style: TextStyle(color: AppColors.coralRed, fontWeight: FontWeight.w800, fontSize: 13)),
+                      ),
+                    ],
+                  ),
                 ),
+
+              // Active voice listening banner
+              if (_isListening)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  color: AppColors.warmAmberBg,
+                  child: Row(
+                    children: [
+                      ScaleTransition(
+                        scale: _pulseAnimation,
+                        child: Container(
+                          width: 14,
+                          height: 14,
+                          decoration: const BoxDecoration(
+                            color: AppColors.warmAmber,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          'Listening... Please speak clearly दादाजी',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            color: Color(0xFFB45309),
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: AppColors.warmAmber),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        onPressed: () {
+                          _speech.stopListening();
+                          setState(() => _isListening = false);
+                        },
+                        child: const Text('Done', style: TextStyle(color: AppColors.warmAmber, fontWeight: FontWeight.w800, fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                ),
+
+              // Loading progress indicator
+              if (_isLoading)
+                const LinearProgressIndicator(
+                  color: AppColors.primaryBlue,
+                  backgroundColor: AppColors.primaryLight,
+                  minHeight: 3,
+                ),
+
+              // Message conversation list
+              Expanded(
+                child: _messages.isEmpty
+                    ? _buildEmptyState()
+                    : ListView.builder(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+                        itemCount: _messages.length,
+                        itemBuilder: (context, index) {
+                          final msg = _messages[index];
+                          return _buildMessageBubble(msg);
+                        },
+                      ),
               ),
 
-              // Quick question suggestion chips
-              SizedBox(
-                height: 42,
+              // Quick prompt chips
+              Container(
+                height: 48,
+                padding: const EdgeInsets.symmetric(vertical: 4),
                 child: ListView.builder(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -162,14 +569,16 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
                     return Padding(
                       padding: const EdgeInsets.only(right: 8),
                       child: ActionChip(
-                        backgroundColor: AppColors.mintBg,
-                        side: const BorderSide(color: AppColors.mintGreen, width: 0.8),
+                        backgroundColor: AppColors.backgroundWarm,
+                        side: const BorderSide(color: Color(0xFFF3E5C7), width: 1),
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                         label: Text(
                           _quickPrompts[i],
                           style: const TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13,
                             fontWeight: FontWeight.w700,
-                            color: Color(0xFF1E6C47),
+                            color: Color(0xFF8C5800),
                           ),
                         ),
                         onPressed: () => _sendQuery(_quickPrompts[i]),
@@ -179,66 +588,91 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
                 ),
               ),
 
-              const SizedBox(height: 8),
+              const SizedBox(height: 4),
 
-              // Input bar
+              // Elderly-accessible input bar
               Container(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 24),
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
                 decoration: const BoxDecoration(
                   color: Colors.white,
-                  borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
                   boxShadow: [
                     BoxShadow(
-                      color: Color(0x10000000),
+                      color: Color(0x12000000),
                       blurRadius: 10,
                       offset: Offset(0, -2),
                     ),
                   ],
                 ),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
+                    // Voice Mic Button
                     GestureDetector(
-                      onTap: () {
-                        setState(() {
-                          _isListening = !_isListening;
-                        });
-                        if (_isListening) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Listening to voice... Speak now'),
-                              duration: Duration(seconds: 2),
-                            ),
-                          );
-                        }
-                      },
-                      child: CircleAvatar(
-                        radius: 22,
-                        backgroundColor: _isListening ? AppColors.coralRed : AppColors.mintBg,
+                      onTap: _toggleVoiceRecording,
+                      child: Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: _isListening ? AppColors.warmAmber : AppColors.mintBg,
+                          shape: BoxShape.circle,
+                          boxShadow: _isListening
+                              ? [
+                                  BoxShadow(
+                                    color: AppColors.warmAmber.withAlpha(100),
+                                    blurRadius: 10,
+                                    spreadRadius: 2,
+                                  ),
+                                ]
+                              : null,
+                        ),
                         child: Icon(
                           _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
                           color: _isListening ? Colors.white : AppColors.mintGreen,
+                          size: 26,
                         ),
                       ),
                     ),
                     const SizedBox(width: 10),
+
+                    // Text Input
                     Expanded(
-                      child: TextField(
-                        controller: _textController,
-                        onSubmitted: _sendQuery,
-                        decoration: InputDecoration(
-                          hintText: 'Ask RAM anything...',
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: const BorderSide(color: AppColors.inputBorder),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: AppColors.inputBackground,
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(color: AppColors.inputBorder),
+                        ),
+                        child: TextField(
+                          controller: _textController,
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: AppColors.navy),
+                          minLines: 1,
+                          maxLines: 4,
+                          textInputAction: TextInputAction.send,
+                          onSubmitted: _sendQuery,
+                          decoration: InputDecoration(
+                            hintText: _isListening ? 'Listening to voice...' : 'Ask RAM anything (हिंदी / Eng)...',
+                            hintStyle: const TextStyle(fontSize: 14.5, color: AppColors.textLight),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            border: InputBorder.none,
                           ),
                         ),
                       ),
                     ),
                     const SizedBox(width: 8),
-                    IconButton(
-                      icon: const Icon(Icons.send_rounded, color: AppColors.primaryBlue),
-                      onPressed: () => _sendQuery(_textController.text),
+
+                    // Send Button
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: const BoxDecoration(
+                        color: AppColors.primaryBlue,
+                        shape: BoxShape.circle,
+                      ),
+                      child: IconButton(
+                        icon: const Icon(Icons.send_rounded, color: Colors.white, size: 22),
+                        onPressed: () => _sendQuery(_textController.text),
+                      ),
                     ),
                   ],
                 ),
@@ -246,11 +680,199 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
             ],
           ),
 
-          // Floating SOS button
+          // Accessible floating SOS button
           Positioned(
-            right: 20,
-            bottom: 90,
+            right: 18,
+            bottom: 96,
             child: const CircularSOSButton(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyState() {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 90,
+              height: 90,
+              decoration: BoxDecoration(
+                color: AppColors.mintBg,
+                shape: BoxShape.circle,
+                border: Border.all(color: AppColors.mintGreen, width: 3),
+              ),
+              child: const Icon(Icons.psychology_rounded, size: 50, color: AppColors.mintGreen),
+            ),
+            const SizedBox(height: 18),
+            const Text(
+              'Meet RAM, Your AI Companion',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+                color: AppColors.navy,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Tap the microphone or choose a question below. '
+              'RAM speaks Hindi and English, and can check your medicine timings, '
+              'vitals, or connect you to family and doctors.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14.5,
+                color: AppColors.textSecondary,
+                height: 1.45,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMessageBubble(ChatMessageModel msg) {
+    final isUser = msg.sender == MessageSender.user;
+    final timeStr = DateFormat('hh:mm a').format(msg.timestamp);
+    final isCurrentSpeaking = _currentlySpeakingId == msg.id && _speech.isSpeaking;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (!isUser) ...[
+                Container(
+                  width: 34,
+                  height: 34,
+                  margin: const EdgeInsets.only(right: 8, top: 4),
+                  decoration: const BoxDecoration(
+                    color: AppColors.mintGreen,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Center(
+                    child: Icon(Icons.graphic_eq_rounded, color: Colors.white, size: 18),
+                  ),
+                ),
+              ],
+              Flexible(
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.of(context).size.width * 0.78,
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: isUser ? AppColors.primaryBlue : Colors.white,
+                    borderRadius: BorderRadius.only(
+                      topLeft: const Radius.circular(20),
+                      topRight: const Radius.circular(20),
+                      bottomLeft: isUser ? const Radius.circular(20) : const Radius.circular(4),
+                      bottomRight: isUser ? const Radius.circular(4) : const Radius.circular(20),
+                    ),
+                    border: Border.all(
+                      color: isUser ? AppColors.primaryBlue : AppColors.cardBorder,
+                      width: 1.2,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withAlpha(8),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Assistant Intent badge if present
+                      if (!isUser && msg.intent != null && msg.intent!.isNotEmpty) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppColors.primaryLight,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            msg.intent!.replaceAll('_', ' ').toUpperCase(),
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.primaryBlue,
+                            ),
+                          ),
+                        ),
+                      ],
+
+                      // Message Body
+                      Text(
+                        msg.text,
+                        style: TextStyle(
+                          fontSize: 16,
+                          height: 1.45,
+                          fontWeight: isUser ? FontWeight.w600 : FontWeight.w500,
+                          color: isUser ? Colors.white : AppColors.textPrimary,
+                        ),
+                      ),
+
+                      const SizedBox(height: 6),
+
+                      // Footer: Timestamp + Readout button for assistant
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            timeStr,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: isUser ? Colors.white.withAlpha(190) : AppColors.textLight,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (!isUser) ...[
+                            const SizedBox(width: 8),
+                            InkWell(
+                              onTap: () => _speakMessage(msg),
+                              borderRadius: BorderRadius.circular(12),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      isCurrentSpeaking ? Icons.stop_circle_rounded : Icons.volume_up_rounded,
+                                      size: 16,
+                                      color: isCurrentSpeaking ? AppColors.coralRed : AppColors.primaryBlue,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      isCurrentSpeaking ? 'Stop' : 'Listen',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: isCurrentSpeaking ? AppColors.coralRed : AppColors.primaryBlue,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

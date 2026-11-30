@@ -7,6 +7,7 @@ import '../caregiver_booking/book_caregiver_screen.dart';
 import '../hospitals/nearby_hospitals_screen.dart';
 import '../assistant/ai_assistant_screen.dart';
 import '../profile/senior_settings_screen.dart';
+import '../subscriptions/subscription_plans_screen.dart';
 import '../../caregiver/caregiver_dashboard_screen.dart';
 import '../../family/family_dashboard_screen.dart';
 import '../../admin/admin_dashboard_screen.dart';
@@ -189,8 +190,9 @@ class MoreTab extends StatelessWidget {
             iconColor: const Color(0xFFD97706),
             bgColor: const Color(0xFFFFFBEB),
             onTap: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Elderly Seva Gold Care Plan Active • 24x7 Emergency Concierge Included')),
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SubscriptionPlansScreen()),
               );
             },
           ),
