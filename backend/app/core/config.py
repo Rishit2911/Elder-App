@@ -1,14 +1,18 @@
-from typing import List, Union
+import os
+from pathlib import Path
+from typing import List, Optional, Union
 from pydantic import AnyHttpUrl, validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+ENV_PATH = BACKEND_DIR / ".env"
 
 class Settings(BaseSettings):
     """
     Central Application Configuration loaded from environment variables.
     """
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(ENV_PATH),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore"
@@ -30,21 +34,21 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
 
     # Security & Cryptography Keys
-    SECRET_KEY: str = "default-insecure-dev-key-change-in-production-1234567890abcdef"
-    REFRESH_SECRET_KEY: str = "default-refresh-dev-key-change-in-production-1234567890abcdef"
+    SECRET_KEY: str = "c8a49e5d2b7f1a304e8d2c9b1f0a5e7d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f"
+    REFRESH_SECRET_KEY: str = "1f0a5e7d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8fc8a49e5d2b7f1a304e8d2c9b"
     BIOMETRIC_MASTER_KEY: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 10080  # 7 days for seamless development & senior testing
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
     # Database Settings
-    POSTGRES_USER: str = "seniorcare_admin"
-    POSTGRES_PASSWORD: str = "seniorcare_secure_pass"
+    POSTGRES_USER: str = "postgres"
+    POSTGRES_PASSWORD: str = "Rishit@2802"
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
     POSTGRES_DB: str = "seniorcare_db"
     DATABASE_URL: str = (
-        "postgresql+asyncpg://seniorcare_admin:seniorcare_secure_pass@localhost:5432/seniorcare_db"
+        "postgresql+asyncpg://postgres:Rishit%402802@localhost:5432/seniorcare_db"
     )
 
     # Redis & Celery
@@ -58,6 +62,14 @@ class Settings(BaseSettings):
     S3_SECRET_KEY: str = "minioadmin"
     S3_BUCKET_NAME: str = "seniorcare-private"
     S3_REGION: str = "ap-south-1"
+
+    # Document Encryption & Storage Security
+    DOCUMENT_ENCRYPTION_KEY: str = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
+    LOCAL_STORAGE_PATH: str = str(BACKEND_DIR / "uploads")
+
+    # Firebase Cloud Messaging
+    FIREBASE_CREDENTIALS_PATH: Optional[str] = None
+    FIREBASE_PROJECT_ID: Optional[str] = "seniorcare-platform"
 
 
 settings = Settings()

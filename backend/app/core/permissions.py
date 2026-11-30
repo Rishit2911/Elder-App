@@ -1,5 +1,5 @@
 import uuid
-from typing import List, Optional
+from typing import List, Optional, Union
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
@@ -86,10 +86,10 @@ def require_roles(allowed_roles: List[str]):
 
 
 async def check_senior_rebac_access(
-    senior_id: uuid.UUID,
+    senior_id: Union[uuid.UUID, str],
     module: str,
     required_level: str = "view_only",
-    user: User = Depends(get_current_user),
+    user: Union[User, dict] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ) -> bool:
     """
@@ -99,48 +99,90 @@ async def check_senior_rebac_access(
     2. An authorized family member with an active relationship and explicit module permission.
     3. An administrator.
     """
-    if user.role == "admin":
+    if isinstance(senior_id, str):
+        try:
+            senior_id = uuid.UUID(senior_id)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid senior UUID format")
+    if isinstance(user, dict):
+        user_id = uuid.UUID(user["sub"])
+        user_role = user.get("role", "")
+    else:
+        user_id = user.id
+        user_role = user.role
+
+    if user_role == "admin":
         return True
 
-    # If user is senior, ensure they own the senior_profile
-    if user.role == "senior":
-        if user.senior_profile and user.senior_profile.id == senior_id:
+    # Resolve target canonical senior profile ID
+    sp_stmt = select(SeniorProfile).where((SeniorProfile.id == senior_id) | (SeniorProfile.user_id == senior_id))
+    target_senior = (await db.execute(sp_stmt)).scalars().first()
+    target_senior_profile_id = target_senior.id if target_senior else senior_id
+
+    # 1. If user is senior, ensure they own the senior_profile
+    if user_role == "senior":
+        if (target_senior and target_senior.user_id == user_id) or senior_id == user_id:
             return True
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have permission to access another senior citizen's records"
         )
 
-    # If user is family member, verify active relationship
-    if user.role == "family":
-        stmt = (
+    # 2. If user is family member, verify active relationship in family_relationships
+    if user_role in ("family", "family_member"):
+        rel_stmt = (
             select(FamilyRelationship)
             .where(
-                FamilyRelationship.senior_id == senior_id,
-                FamilyRelationship.family_user_id == user.id,
-                FamilyRelationship.status == "active"
+                FamilyRelationship.senior_id == target_senior_profile_id,
+                FamilyRelationship.family_user_id == user_id
             )
             .options(selectinload(FamilyRelationship.permissions))
         )
-        rel = (await db.execute(stmt)).scalars().first()
+        rel = (await db.execute(rel_stmt)).scalars().first()
         if not rel:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="No approved family relationship exists with this senior citizen"
             )
+        if rel.status != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Family relationship with this senior is {rel.status}"
+            )
 
         # Check explicit module permission
+        matched_perm = None
         for perm in rel.permissions:
             if perm.permission_module == module:
-                if required_level == "full_management" and perm.access_level != "full_management":
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail=f"Full management permission required for module '{module}'"
-                    )
-                return True
+                matched_perm = perm
+                break
 
-        # Default fallback for active relationship: allow view_only on basic modules
-        return True
+        if matched_perm:
+            if matched_perm.access_level == "none":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Access to module '{module}' has been disabled for this family member"
+                )
+            if required_level == "full_management" and matched_perm.access_level != "full_management":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Full management permission required for module '{module}'"
+                )
+            return True
+        else:
+            if rel.permissions:
+                # Explicit permissions exist for this relationship, but this module is not granted
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Permission for module '{module}' has not been granted to this family member"
+                )
+            # Default fallback for new relationship without granular permission rows yet
+            if required_level == "full_management":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Full management permission required for module '{module}'"
+                )
+            return True
 
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,

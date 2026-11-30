@@ -1,7 +1,7 @@
 import uuid
-from datetime import datetime, time
+from datetime import date, datetime, time, timezone
 from typing import Optional
-from sqlalchemy import Boolean, DECIMAL, ForeignKey, Integer, String, Text, Time
+from sqlalchemy import Boolean, Date, DateTime, DECIMAL, ForeignKey, Integer, String, Text, Time
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -70,6 +70,7 @@ class Booking(Base, UUIDMixin, TimestampMixin):
     total_amount: Mapped[float] = mapped_column(DECIMAL(10, 2), nullable=False)
     payment_status: Mapped[str] = mapped_column(String(30), default="unpaid", nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="requested", index=True, nullable=False)  # requested, confirmed, in_progress, completed, cancelled
+    service_address: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     visit_report = relationship("CaregiverVisitReport", back_populates="booking", uselist=False, cascade="all, delete-orphan")
 
@@ -105,4 +106,27 @@ class CaregiverVisitReport(Base, UUIDMixin):
     created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
 
     booking = relationship("Booking", back_populates="visit_report")
+
+
+class CaregiverUnavailableDate(Base, UUIDMixin):
+    __tablename__ = "caregiver_unavailable_dates"
+
+    caregiver_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("caregiver_profiles.id", ondelete="CASCADE"), index=True, nullable=False)
+    unavailable_date: Mapped[date] = mapped_column(Date, nullable=False)
+    reason: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class MarketplaceDispute(Base, UUIDMixin):
+    __tablename__ = "marketplace_disputes"
+
+    booking_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("bookings.id", ondelete="CASCADE"), index=True, nullable=False)
+    complainant_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    category: Mapped[str] = mapped_column(String(60), nullable=False)  # no_show, late_arrival, misconduct, poor_service, billing
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="open", index=True, nullable=False)  # open, under_review, resolved, rejected, closed
+    resolution_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    resolved_by_admin_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 

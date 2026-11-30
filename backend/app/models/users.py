@@ -88,6 +88,9 @@ class CaregiverProfile(Base, UUIDMixin, TimestampMixin):
     total_reviews: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_available_for_hire: Mapped[bool] = mapped_column(Boolean, default=True, index=True, nullable=False)
     service_city: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
+    languages: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)  # e.g. "Hindi, English, Rajasthani"
+    specializations: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)  # e.g. "Dementia Care, Mobility"
+    service_area: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)  # e.g. "Vaishali Nagar, Malviya Nagar"
 
     user = relationship("User", back_populates="caregiver_profile")
 
@@ -104,6 +107,13 @@ class DoctorProfile(Base, UUIDMixin, TimestampMixin):
     consultation_fee: Mapped[float] = mapped_column(DECIMAL(10, 2), nullable=False)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     rating_average: Mapped[float] = mapped_column(DECIMAL(3, 2), default=0.0, nullable=False)
+    clinic_address: Mapped[Optional[str]] = mapped_column(String(250), nullable=True)
+    clinic_city: Mapped[Optional[str]] = mapped_column(String(100), index=True, nullable=True)
+    clinic_locality: Mapped[Optional[str]] = mapped_column(String(100), index=True, nullable=True)
+    contact_phone: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    available_days: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # e.g. "Mon,Tue,Wed,Thu,Fri"
+    available_hours: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # e.g. "09:00 - 13:00, 17:00 - 20:00"
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True, nullable=False)
 
     user = relationship("User", back_populates="doctor_profile")
 

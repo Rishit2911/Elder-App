@@ -30,4 +30,8 @@ backend/.venv/
 *.sql
 elder-app-backup.sql
 
+# Uploaded User Files (Keep empty dir via .gitkeep)
+backend/uploads/*
+!backend/uploads/.gitkeep
+
 

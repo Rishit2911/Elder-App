@@ -1,7 +1,7 @@
 import uuid
-from datetime import datetime, time
+from datetime import datetime, time, timezone
 from typing import Optional
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, Time
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, Time, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -58,4 +58,32 @@ class NotificationPreference(Base, UUIDMixin):
     quiet_hours_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     quiet_hours_start: Mapped[Optional[time]] = mapped_column(Time, nullable=True)
     quiet_hours_end: Mapped[Optional[time]] = mapped_column(Time, nullable=True)
+
+
+class ActivityLog(Base, UUIDMixin):
+    __tablename__ = "activity_logs"
+
+    senior_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("senior_profiles.id", ondelete="CASCADE"), index=True, nullable=False)
+    actor_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    actor_name: Mapped[str] = mapped_column(String(150), default="System", nullable=False)
+    event_type: Mapped[str] = mapped_column(String(60), index=True, nullable=False)
+    event_title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    metadata_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True, nullable=False)
+
+
+class DeviceToken(Base, UUIDMixin):
+    __tablename__ = "device_tokens"
+    __table_args__ = (
+        UniqueConstraint("user_id", "fcm_token", name="uq_user_device_fcm_token"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    fcm_token: Mapped[str] = mapped_column(String(500), index=True, nullable=False)
+    device_type: Mapped[str] = mapped_column(String(30), default="android", nullable=False)  # android, ios, web
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True, nullable=False)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
 

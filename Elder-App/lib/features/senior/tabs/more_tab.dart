@@ -7,6 +7,7 @@ import '../caregiver_booking/book_caregiver_screen.dart';
 import '../hospitals/nearby_hospitals_screen.dart';
 import '../assistant/ai_assistant_screen.dart';
 import '../profile/senior_settings_screen.dart';
+import '../health_records/health_records_screen.dart';
 import '../../caregiver/caregiver_dashboard_screen.dart';
 import '../../family/family_dashboard_screen.dart';
 import '../../auth/login_screen.dart';
@@ -159,6 +160,20 @@ class MoreTab extends StatelessWidget {
               Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const AIAssistantScreen()),
+              );
+            },
+          ),
+
+          _buildServiceTile(
+            title: 'Health Vault & Prescriptions',
+            subtitle: 'Lab reports, paper slips & medical allergies',
+            icon: Icons.receipt_long_rounded,
+            iconColor: AppColors.primaryBlue,
+            bgColor: const Color(0xFFEFF6FF),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const HealthRecordsScreen()),
               );
             },
           ),

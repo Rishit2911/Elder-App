@@ -9,6 +9,7 @@ import '../caregiver_booking/book_caregiver_screen.dart';
 import '../hospitals/nearby_hospitals_screen.dart';
 import '../assistant/ai_assistant_screen.dart';
 import '../profile/senior_settings_screen.dart';
+import '../health_records/health_records_screen.dart';
 import '../../emergency/emergency_sos_screen.dart';
 
 class HomeTab extends StatefulWidget {
@@ -59,8 +60,8 @@ class _HomeTabState extends State<HomeTab> {
 
           const SizedBox(height: 18),
 
-          // 5. Health Tracker Section (Clean consistent metrics grid)
-          _buildHealthTrackerSection(context),
+          // 5. Health Status & Medical Records Section (Prescriptions, PDFs & Allergies)
+          _buildHealthStatusSection(context),
 
           const SizedBox(height: 18),
 
@@ -457,9 +458,9 @@ class _HomeTabState extends State<HomeTab> {
     );
   }
 
-  Widget _buildHealthTrackerSection(BuildContext context) {
+  Widget _buildHealthStatusSection(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(24),
@@ -475,15 +476,16 @@ class _HomeTabState extends State<HomeTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Header
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Row(
                 children: [
-                  Icon(Icons.monitor_heart_rounded, color: AppColors.coralRed, size: 24),
+                  Icon(Icons.medical_services_rounded, color: AppColors.primaryBlue, size: 24),
                   SizedBox(width: 8),
                   Text(
-                    'Health Tracker',
+                    'Health Status & Records',
                     style: TextStyle(
                       fontSize: 19,
                       fontWeight: FontWeight.w900,
@@ -492,146 +494,176 @@ class _HomeTabState extends State<HomeTab> {
                   ),
                 ],
               ),
-              TextButton(
+              TextButton.icon(
                 onPressed: () {
-                  widget.onNavigateTab?.call(2); // Insights tab
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const HealthRecordsScreen()),
+                  );
                 },
-                child: const Text('View Insights', style: TextStyle(fontWeight: FontWeight.w700)),
+                icon: const Icon(Icons.arrow_forward_ios_rounded, size: 14),
+                label: const Text('Open Vault', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 4),
+          const Text(
+            'Keep doctor prescriptions, lab test PDFs, and allergy alerts safe in one place.',
+            style: TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.3),
+          ),
+          const SizedBox(height: 14),
+
+          // Two Primary Action Cards: Reports & Prescriptions / Allergies & Conditions
           Row(
             children: [
               Expanded(
-                child: _buildHealthTile(
-                  title: 'Blood Pressure',
-                  value: '120/80',
-                  unit: 'mmHg',
-                  status: 'Normal',
-                  statusColor: AppColors.mintGreen,
-                  icon: Icons.favorite_rounded,
-                  iconColor: const Color(0xFFFF5D7D),
-                  bgColor: const Color(0xFFFFF0F3),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _buildHealthTile(
-                  title: 'Blood Sugar',
-                  value: '110',
-                  unit: 'mg/dL',
-                  status: 'Fasting',
-                  statusColor: AppColors.primaryBlue,
-                  icon: Icons.water_drop_rounded,
-                  iconColor: const Color(0xFF3B82F6),
+                child: _buildHealthStatusActionTile(
+                  title: 'Reports & Rx',
+                  subtitle: 'Date-wise bullet points',
+                  icon: Icons.receipt_long_rounded,
+                  iconColor: AppColors.primaryBlue,
                   bgColor: const Color(0xFFEFF6FF),
+                  borderColor: const Color(0xFFD6E4FF),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const HealthRecordsScreen(initialTabIndex: 0),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _buildHealthStatusActionTile(
+                  title: 'Allergies & Medical ID',
+                  subtitle: 'Alerts & conditions',
+                  icon: Icons.warning_amber_rounded,
+                  iconColor: const Color(0xFFD97706),
+                  bgColor: const Color(0xFFFFFBEB),
+                  borderColor: const Color(0xFFFDE68A),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const HealthRecordsScreen(initialTabIndex: 1),
+                      ),
+                    );
+                  },
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _buildHealthTile(
-                  title: 'Heart Rate',
-                  value: '72',
-                  unit: 'bpm',
-                  status: 'Resting',
-                  statusColor: AppColors.mintGreen,
-                  icon: Icons.speed_rounded,
-                  iconColor: const Color(0xFF10B981),
-                  bgColor: const Color(0xFFECFDF5),
+          const SizedBox(height: 12),
+
+          // Upload Quick-Bar
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppColors.primaryLight,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.primaryBlue.withOpacity(0.15)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.cloud_upload_outlined, color: AppColors.primaryBlue, size: 20),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Quick Upload:',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.navy),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _buildHealthTile(
-                  title: 'Oxygen SpO2',
-                  value: '98',
-                  unit: '%',
-                  status: 'Optimal',
-                  statusColor: AppColors.cyanAccent,
-                  icon: Icons.air_rounded,
-                  iconColor: const Color(0xFF06B6D4),
-                  bgColor: const Color(0xFFECFEFF),
+                TextButton.icon(
+                  icon: const Icon(Icons.camera_alt_rounded, size: 16),
+                  label: const Text('Paper Slip', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.primaryBlue,
+                    backgroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const HealthRecordsScreen()),
+                    );
+                  },
                 ),
-              ),
-            ],
+                const SizedBox(width: 6),
+                TextButton.icon(
+                  icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
+                  label: const Text('PDF', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.navy,
+                    backgroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const HealthRecordsScreen()),
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildHealthTile({
+  Widget _buildHealthStatusActionTile({
     required String title,
-    required String value,
-    required String unit,
-    required String status,
-    required Color statusColor,
+    required String subtitle,
     required IconData icon,
     required Color iconColor,
     required Color bgColor,
+    required Color borderColor,
+    required VoidCallback onTap,
   }) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: bgColor,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Icon(icon, size: 20, color: iconColor),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  status,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    color: statusColor,
-                  ),
-                ),
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: borderColor),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
               ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            title,
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary),
-          ),
-          const SizedBox(height: 2),
-          RichText(
-            text: TextSpan(
-              text: value,
+              child: Icon(icon, size: 18, color: iconColor),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              title,
               style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w900,
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
                 color: AppColors.navy,
               ),
-              children: [
-                TextSpan(
-                  text: ' $unit',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-              ],
             ),
-          ),
-        ],
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textSecondary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

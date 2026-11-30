@@ -62,6 +62,8 @@ class Medicine(Base, UUIDMixin):
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     end_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     instructions: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    remaining_quantity: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
+    total_quantity: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
 
@@ -94,4 +96,37 @@ class MedicineLog(Base, UUIDMixin):
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     schedule = relationship("MedicineSchedule", back_populates="logs")
+
+
+class HealthDocumentRecord(Base, UUIDMixin):
+    __tablename__ = "health_document_records"
+
+    senior_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("senior_profiles.id", ondelete="CASCADE"), index=True, nullable=False)
+    recorded_by_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    record_type: Mapped[str] = mapped_column(String(50), nullable=False)  # prescription, lab_report, doctor_note
+    document_date: Mapped[date] = mapped_column(Date, nullable=False)
+    doctor_or_hospital: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    diagnosis: Mapped[Optional[str]] = mapped_column(String(250), nullable=True)
+
+    key_points: Mapped[str] = mapped_column(Text, nullable=False)  # JSON-encoded array of bullet points
+
+    file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    file_mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_family_shared: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+
+
+class SeniorAllergyCondition(Base, UUIDMixin):
+    __tablename__ = "senior_allergies_conditions"
+
+    senior_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("senior_profiles.id", ondelete="CASCADE"), index=True, nullable=False)
+    item_type: Mapped[str] = mapped_column(String(20), nullable=False)  # 'allergy' or 'condition'
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    severity: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # e.g. "Severe", "Mild", "Chronic 5 years"
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+
 

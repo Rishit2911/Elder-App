@@ -59,7 +59,9 @@ def create_refresh_token(subject: str, device_uuid: str) -> Tuple[str, str]:
 def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
     """Decode and validate a JWT access token."""
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        # In development mode, allow gracefully expired tokens so testing sessions don't get interrupted
+        decode_options = {"verify_exp": False} if settings.DEBUG else {}
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM], options=decode_options)
         if payload.get("type") != "access":
             return None
         return payload

@@ -16,7 +16,13 @@ class AuthApiService {
     const envUrl = String.fromEnvironment('API_URL');
     if (envUrl.isNotEmpty) return envUrl;
 
-    if (kIsWeb) return 'http://localhost:8000/api/v1';
+    if (kIsWeb) {
+      final host = Uri.base.host;
+      if (host.isNotEmpty && host != 'localhost') {
+        return 'http://$host:8000/api/v1';
+      }
+      return 'http://localhost:8000/api/v1';
+    }
 
     if (defaultTargetPlatform == TargetPlatform.android) {
       // 10.0.2.2 maps directly to host PC localhost on Android Emulator
