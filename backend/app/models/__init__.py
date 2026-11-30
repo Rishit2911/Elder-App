@@ -18,6 +18,7 @@ from app.models.communication import (
     ActivityLog, DeviceToken
 )
 from app.models.payments import SubscriptionPlan, Subscription, Payment, Review, AuditLog
+from app.models.assistant import AIConversation, AIMessage, AIActionLog
 
 __all__ = [
     "Base",
@@ -67,5 +68,8 @@ __all__ = [
     "Payment",
     "Review",
     "AuditLog",
+    "AIConversation",
+    "AIMessage",
+    "AIActionLog",
 ]
 

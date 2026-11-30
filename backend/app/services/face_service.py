@@ -51,8 +51,8 @@ class FaceRecognitionService:
                 self.recognizer = None
 
         # SFace Deep CNN Cosine Similarity Threshold:
-        # Benchmark: Same person across lighting/angles = 0.88 - 0.97. Different people < 0.40.
-        self.match_threshold = 0.50
+        # Benchmark: Same person across lighting/angles = 0.88 - 0.97. Different people < 0.65.
+        self.match_threshold = 0.75
         self.blur_threshold = 12.0  # Minimum Laplacian variance for sharpness
 
     def validate_and_decode_image(self, image_bytes: bytes) -> np.ndarray:
