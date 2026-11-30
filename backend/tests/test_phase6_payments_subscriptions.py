@@ -28,11 +28,6 @@ def make_test_user(role="senior"):
     return user
 
 
-@pytest.fixture
-def client():
-    return TestClient(app)
-
-
 def test_get_subscription_plans(client: TestClient):
     mock_user = make_test_user(role="senior")
     app.dependency_overrides[get_current_user] = lambda: mock_user
