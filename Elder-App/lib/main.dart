@@ -10,6 +10,8 @@ import 'features/senior/caregiver_booking/book_caregiver_screen.dart';
 import 'features/senior/hospitals/nearby_hospitals_screen.dart';
 import 'features/senior/assistant/ai_assistant_screen.dart';
 import 'features/senior/profile/senior_settings_screen.dart';
+import 'features/senior/subscriptions/subscription_plans_screen.dart';
+import 'features/senior/subscriptions/subscription_management_screen.dart';
 import 'features/family/family_dashboard_screen.dart';
 import 'features/caregiver/caregiver_dashboard_screen.dart';
 import 'features/emergency/emergency_sos_screen.dart';
@@ -44,6 +46,8 @@ class ElderlySevaApp extends StatelessWidget {
         '/hospitals': (context) => const NearbyHospitalsScreen(),
         '/ai-assistant': (context) => const AIAssistantScreen(),
         '/settings': (context) => const SeniorSettingsScreen(),
+        '/subscriptions': (context) => const SubscriptionPlansScreen(),
+        '/subscription-management': (context) => const SubscriptionManagementScreen(),
       },
     );
   }

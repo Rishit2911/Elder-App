@@ -1,6 +1,4 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/widgets/custom_button.dart';
 import '../../data/models/user_model.dart';
@@ -84,31 +82,13 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
     super.dispose();
   }
 
-  Future<List<int>> _captureFaceImageBytes() async {
+  List<int> _captureFaceImageBytes() {
     if (_cameraReady) {
-      final snapshot = await _cameraHelper.captureSnapshot();
+      final snapshot = _cameraHelper.captureSnapshot();
       if (snapshot != null && snapshot.isNotEmpty) {
         return snapshot;
       }
     }
-
-    // Native Camera Fallback (Android & iOS)
-    try {
-      final picker = ImagePicker();
-      final photo = await picker.pickImage(
-        source: ImageSource.camera,
-        preferredCameraDevice: CameraDevice.front,
-        maxWidth: 640,
-        maxHeight: 640,
-        imageQuality: 90,
-      );
-      if (photo != null) {
-        return await photo.readAsBytes();
-      }
-    } catch (e) {
-      debugPrint('Native camera capture error: $e');
-    }
-
     throw Exception('Live camera is initializing. Please position your face inside the oval and try again.');
   }
 
@@ -120,7 +100,7 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
     });
 
     try {
-      final imageBytes = await _captureFaceImageBytes();
+      final imageBytes = _captureFaceImageBytes();
       final user = await _apiService.reEnrollSeniorFace(
         identifier: widget.identifier,
         password: password,
@@ -234,7 +214,7 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
     });
 
     try {
-      final imageBytes = await _captureFaceImageBytes();
+      final imageBytes = _captureFaceImageBytes();
 
       if (widget.mode == FaceScreenMode.enroll) {
         // ENROLLMENT WORKFLOW
@@ -409,10 +389,33 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
                                 _cameraHelper.buildPreview()
                               else
                                 Center(
-                                  child: Icon(
-                                    Icons.face_rounded,
-                                    size: 180,
-                                    color: Colors.white.withOpacity(0.2),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.videocam_off_rounded,
+                                        size: 64,
+                                        color: Colors.white.withAlpha(120),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        'Camera Hardware Offline',
+                                        style: TextStyle(
+                                          color: Colors.white.withAlpha(220),
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        'Camera will be configured during hardware validation.\nUse password login in the interim.',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          color: Colors.white.withAlpha(160),
+                                          fontSize: 11,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
 

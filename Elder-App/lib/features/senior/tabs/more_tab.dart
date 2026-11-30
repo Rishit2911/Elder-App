@@ -7,9 +7,10 @@ import '../caregiver_booking/book_caregiver_screen.dart';
 import '../hospitals/nearby_hospitals_screen.dart';
 import '../assistant/ai_assistant_screen.dart';
 import '../profile/senior_settings_screen.dart';
-import '../health_records/health_records_screen.dart';
+import '../subscriptions/subscription_plans_screen.dart';
 import '../../caregiver/caregiver_dashboard_screen.dart';
 import '../../family/family_dashboard_screen.dart';
+import '../../admin/admin_dashboard_screen.dart';
 import '../../auth/login_screen.dart';
 
 class MoreTab extends StatelessWidget {
@@ -100,6 +101,24 @@ class MoreTab extends StatelessWidget {
                         label: const Text('Caregiver View', style: TextStyle(fontSize: 12)),
                       ),
                     ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primaryBlue,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        ),
+                        onPressed: () {
+                          Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
+                          );
+                        },
+                        icon: const Icon(Icons.admin_panel_settings_rounded, size: 16),
+                        label: const Text('Admin View', style: TextStyle(fontSize: 12)),
+                      ),
+                    ),
                   ],
                 ),
               ],
@@ -151,7 +170,7 @@ class MoreTab extends StatelessWidget {
           ),
 
           _buildServiceTile(
-            title: 'Ask IRA AI Assistant',
+            title: 'Ask RAM AI Assistant',
             subtitle: 'Voice-enabled healthcare & reminder assistant',
             icon: Icons.auto_awesome_rounded,
             iconColor: AppColors.mintGreen,
@@ -165,28 +184,15 @@ class MoreTab extends StatelessWidget {
           ),
 
           _buildServiceTile(
-            title: 'Health Vault & Prescriptions',
-            subtitle: 'Lab reports, paper slips & medical allergies',
-            icon: Icons.receipt_long_rounded,
-            iconColor: AppColors.primaryBlue,
-            bgColor: const Color(0xFFEFF6FF),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const HealthRecordsScreen()),
-              );
-            },
-          ),
-
-          _buildServiceTile(
             title: 'Elderly Seva Care Membership',
             subtitle: 'Explore 24x7 emergency & doctor coverage plans',
             icon: Icons.workspace_premium_rounded,
             iconColor: const Color(0xFFD97706),
             bgColor: const Color(0xFFFFFBEB),
             onTap: () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Elderly Seva Gold Care Plan Active • 24x7 Emergency Concierge Included')),
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SubscriptionPlansScreen()),
               );
             },
           ),

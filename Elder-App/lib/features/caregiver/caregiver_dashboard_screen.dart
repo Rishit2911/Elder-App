@@ -8,6 +8,7 @@ import '../../data/repositories/app_mock_data.dart';
 import '../auth/login_screen.dart';
 import '../family/family_dashboard_screen.dart';
 import '../senior/senior_dashboard_screen.dart';
+import '../admin/admin_dashboard_screen.dart';
 import 'visit_detail_screen.dart';
 
 class CaregiverDashboardScreen extends StatefulWidget {
@@ -68,6 +69,16 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
               );
             },
             child: const Text('Family Guardian View'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              Navigator.pushReplacement(
+                context,
+                MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
+              );
+            },
+            child: const Text('Admin Console View'),
           ),
         ],
       ),

@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     AI_AUDIO_STORAGE_PATH: str = str(BACKEND_DIR / "uploads" / "audio")
     AI_CONFIRMATION_TIMEOUT_MINUTES: int = 10
 
+    # Phase 6: Subscriptions & Razorpay Payment Gateway
+    RAZORPAY_KEY_ID: str = ""
+    RAZORPAY_KEY_SECRET: str = ""
+
 
 
 settings = Settings()

@@ -12,9 +12,15 @@ class ChatQueryRequest(BaseModel):
     senior_id: Optional[uuid.UUID] = Field(None, description="Target senior citizen ID for ReBAC context")
     message: str = Field(..., min_length=1, max_length=2000, description="User query in English, Hindi, or Hinglish")
     conversation_id: Optional[uuid.UUID] = Field(None, description="Existing conversation session ID, if continuing")
+    session_id: Optional[str] = Field(None, description="Session ID alias for conversation_id")
     language_preference: Optional[str] = Field("auto", description="'auto', 'hi', 'en', or 'hinglish'")
     language: Optional[str] = Field(None, description="Legacy alias for language_preference")
     include_audio: Optional[bool] = Field(False, description="Whether to generate TTS audio response")
+
+
+class ClearHistoryRequest(BaseModel):
+    senior_id: Optional[uuid.UUID] = None
+    session_id: Optional[str] = None
 
 
 class ActionCardResponse(BaseModel):
@@ -59,6 +65,7 @@ class AssistantChatResponse(BaseModel):
     audio_tts_url: Optional[str] = None  # Legacy compatibility alias
     action_card: Optional[ActionCardResponse] = None
     action_triggered: Optional[str] = None  # Legacy compatibility alias
+    session_id: Optional[str] = None  # Frontend convenience alias
     latency_ms: int
 
 

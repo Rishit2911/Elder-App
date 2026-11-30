@@ -153,6 +153,8 @@ class AIOrchestrator:
                 conversation_id=conversation.id,
                 senior_id=senior_id,
                 response_text=assistant_text,
+                reply_text=assistant_text,
+                session_id=str(conversation.id),
                 detected_language=detected_lang,
                 detected_intent=detected_int,
                 latency_ms=elapsed_ms
@@ -372,9 +374,12 @@ class AIOrchestrator:
             conversation_id=conversation.id,
             senior_id=senior_id,
             response_text=assistant_text,
+            reply_text=assistant_text,
+            session_id=str(conversation.id),
             detected_language=detected_lang,
             detected_intent=detected_int,
             action_card=action_card,
+            action_triggered=action_card.action_name if action_card else None,
             latency_ms=elapsed_ms
         )
 

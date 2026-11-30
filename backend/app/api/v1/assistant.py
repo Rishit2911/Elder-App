@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import (
     APIRouter, Depends, File, Form, HTTPException,
-    Query, UploadFile, status
+    Query, UploadFile, status, Body
 )
 from fastapi.responses import FileResponse
 from sqlalchemy import select, func
@@ -22,7 +22,7 @@ from app.schemas.assistant import (
     ChatQueryRequest, AssistantChatResponse, VoiceQueryResponse,
     TranscriptionResponse, ActionConfirmationRequest, ActionExecutionResult,
     ConversationSummaryResponse, ConversationDetailResponse, MessageResponse,
-    ActionCardResponse
+    ActionCardResponse, ClearHistoryRequest
 )
 from app.services.ai_orchestrator import ai_orchestrator
 from app.services.speech_service import speech_service
@@ -62,12 +62,19 @@ async def chat_with_assistant(
 
     lang_pref = payload.language_preference if (payload.language_preference and payload.language_preference != "auto") else (payload.language or "auto")
 
+    conv_id = payload.conversation_id
+    if not conv_id and payload.session_id:
+        try:
+            conv_id = uuid.UUID(payload.session_id)
+        except Exception:
+            pass
+
     response = await ai_orchestrator.process_chat_query(
         db=db,
         user=current_user,
         senior_id=target_senior_id,
         message_text=payload.message,
-        conversation_id=payload.conversation_id,
+        conversation_id=conv_id,
         language_preference=lang_pref,
         include_audio=payload.include_audio or False
     )
@@ -420,6 +427,94 @@ async def delete_conversation(
     await db.commit()
 
     return {"detail": "Conversation session deleted successfully."}
+
+
+# ==============================================================================
+# 4b. FLUTTER HISTORY COMPATIBILITY ENDPOINTS
+# ==============================================================================
+
+@router.get(
+    "/history",
+    summary="Fetch latest conversation history for senior (Flutter compatibility)"
+)
+async def get_chat_history(
+    senior_id: Optional[uuid.UUID] = None,
+    session_id: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Returns turn-by-turn chat history for the active senior session."""
+    target_senior_id = senior_id
+    if not target_senior_id:
+        if getattr(current_user, "senior_profile", None) and getattr(current_user.senior_profile, "id", None):
+            target_senior_id = current_user.senior_profile.id
+        else:
+            target_senior_id = current_user.id
+
+    await check_senior_rebac_access(target_senior_id, "health_records", "view_only", current_user, db)
+
+    stmt = (
+        select(AIConversation)
+        .where(AIConversation.senior_id == target_senior_id, AIConversation.is_active == True)
+        .order_by(AIConversation.updated_at.desc())
+        .options(selectinload(AIConversation.messages))
+    )
+    conv = (await db.execute(stmt)).scalars().first()
+
+    if not conv:
+        return {
+            "session_id": str(session_id or target_senior_id),
+            "messages": [],
+            "count": 0
+        }
+
+    messages = [
+        {
+            "id": str(m.id),
+            "role": m.role,
+            "text": m.content,
+            "language": m.detected_language,
+            "detected_intent": m.detected_intent,
+            "timestamp": m.created_at.isoformat()
+        }
+        for m in sorted(conv.messages, key=lambda x: x.created_at)
+    ]
+    return {
+        "session_id": str(conv.id),
+        "messages": messages,
+        "count": len(messages)
+    }
+
+
+@router.delete(
+    "/history",
+    summary="Clear conversation history for senior (Flutter compatibility)"
+)
+async def clear_chat_history(
+    payload: Optional[ClearHistoryRequest] = Body(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Archives/clears active conversations so a fresh session is started."""
+    target_senior_id = payload.senior_id if payload else None
+    if not target_senior_id:
+        if getattr(current_user, "senior_profile", None) and getattr(current_user.senior_profile, "id", None):
+            target_senior_id = current_user.senior_profile.id
+        else:
+            target_senior_id = current_user.id
+
+    await check_senior_rebac_access(target_senior_id, "health_records", "view_only", current_user, db)
+
+    stmt = select(AIConversation).where(
+        AIConversation.senior_id == target_senior_id,
+        AIConversation.is_active == True
+    )
+    convs = (await db.execute(stmt)).scalars().all()
+    for c in convs:
+        c.is_active = False
+
+    await db.commit()
+    return {"success": True, "message": "Conversation history cleared."}
 
 
 # ==============================================================================

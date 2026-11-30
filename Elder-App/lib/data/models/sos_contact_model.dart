@@ -26,31 +26,6 @@ class SOSContactModel {
     this.isPrimary = false,
     required this.icon,
   });
-
-  factory SOSContactModel.fromJson(Map<String, dynamic> json) {
-    final rel = (json['relationship']?.toString() ?? 'Family').toLowerCase();
-    EmergencyType t = EmergencyType.family;
-    IconData ic = Icons.favorite_rounded;
-    if (rel.contains('doctor') || rel.contains('dr')) {
-      t = EmergencyType.doctor;
-      ic = Icons.medical_services_rounded;
-    } else if (rel.contains('ambulance') || (json['phone']?.toString() == '108')) {
-      t = EmergencyType.ambulance;
-      ic = Icons.local_hospital_rounded;
-    } else if (rel.contains('police') || (json['phone']?.toString() == '100')) {
-      t = EmergencyType.police;
-      ic = Icons.local_police_rounded;
-    }
-    return SOSContactModel(
-      id: json['id']?.toString() ?? '',
-      name: json['name']?.toString() ?? 'Contact',
-      role: json['relationship']?.toString() ?? 'Family Contact',
-      phoneNumber: json['phone']?.toString() ?? '',
-      type: t,
-      isPrimary: (json['priority'] as num?)?.toInt() == 1,
-      icon: ic,
-    );
-  }
 }
 
 class HospitalModel {
