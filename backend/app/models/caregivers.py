@@ -19,6 +19,21 @@ class Service(Base, UUIDMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
+class Agency(Base, UUIDMixin):
+    __tablename__ = "agencies"
+
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    registration_number: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    contact_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    contact_phone: Mapped[str] = mapped_column(String(20), nullable=False)
+    address: Mapped[str] = mapped_column(Text, nullable=False)
+    city: Mapped[str] = mapped_column(String(100), index=True, nullable=False)
+    is_verified: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    rating_average: Mapped[float] = mapped_column(DECIMAL(3, 2), default=4.80, nullable=False)
+    total_caregivers: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
 class CaregiverQualification(Base, UUIDMixin):
     __tablename__ = "caregiver_qualifications"
 
@@ -40,8 +55,8 @@ class CaregiverVerificationDocument(Base, UUIDMixin):
     verification_status: Mapped[str] = mapped_column(String(30), default="pending", index=True, nullable=False)
     reviewed_by_admin_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    reviewed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class CaregiverAvailability(Base, UUIDMixin):
@@ -83,7 +98,7 @@ class BookingStatusHistory(Base, UUIDMixin):
     new_status: Mapped[str] = mapped_column(String(30), nullable=False)
     changed_by_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     reason_or_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class CaregiverVisitReport(Base, UUIDMixin):
@@ -103,7 +118,7 @@ class CaregiverVisitReport(Base, UUIDMixin):
     mood_observation: Mapped[str] = mapped_column(String(50), nullable=False)
     caregiver_notes: Mapped[str] = mapped_column(Text, nullable=False)
     report_photo_s3_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     booking = relationship("Booking", back_populates="visit_report")
 
@@ -129,4 +144,3 @@ class MarketplaceDispute(Base, UUIDMixin):
     resolved_by_admin_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
     resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-

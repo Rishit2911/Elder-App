@@ -27,7 +27,7 @@ class FamilyRelationship(Base, UUIDMixin, TimestampMixin):
 class FamilyInvitation(Base, UUIDMixin):
     __tablename__ = "family_invitations"
 
-    senior_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("senior_profiles.id", ondelete="CASCADE"), nullable=False)
+    senior_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("senior_profiles.id", ondelete="CASCADE"), index=True, nullable=False)
     inviter_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     invitee_phone: Mapped[str] = mapped_column(String(20), index=True, nullable=False)
     invitee_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -80,4 +80,3 @@ class FamilyNote(Base, UUIDMixin):
     color_code: Mapped[str] = mapped_column(String(30), default="#FEF3C7", nullable=False)
     is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
-

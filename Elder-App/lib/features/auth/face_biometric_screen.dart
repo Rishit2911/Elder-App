@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/auth_navigation_helper.dart';
 import '../../core/widgets/custom_button.dart';
 import '../../data/models/user_model.dart';
 import '../../data/services/auth_api_service.dart';
-import '../senior/senior_dashboard_screen.dart';
 import 'camera_helper.dart';
 import 'login_screen.dart';
 
@@ -116,10 +116,10 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
       await Future.delayed(const Duration(milliseconds: 600));
       if (!mounted) return;
 
-      Navigator.pushAndRemoveUntil(
+      await navigateToProtectedDashboard(
         context,
-        MaterialPageRoute(builder: (_) => const SeniorDashboardScreen()),
-        (route) => false,
+        targetRole: user.role,
+        clearStack: true,
       );
     } catch (e) {
       setState(() {
@@ -224,9 +224,13 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
         }
 
         // 1. Record explicit informed consent
-        await _apiService.recordConsent(consentType: 'biometric_face_auth', isGranted: true);
+        await _apiService.recordConsent(
+          consentType: 'biometric_face_auth',
+          isGranted: true,
+          token: token,
+        );
 
-        // 2. Transmit face image for ArcFace embedding & AES-256-GCM encryption
+        // 2. Transmit face image for SFace embedding & AES-256-GCM encryption
         await _apiService.enrollSeniorFace(
           token: token,
           imageBytes: imageBytes,
@@ -242,10 +246,10 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
         if (!mounted) return;
 
         // Navigate directly to Senior Dashboard
-        Navigator.pushAndRemoveUntil(
+        await navigateToProtectedDashboard(
           context,
-          MaterialPageRoute(builder: (_) => const SeniorDashboardScreen()),
-          (route) => false,
+          targetRole: UserRole.senior,
+          clearStack: true,
         );
       } else {
         // VERIFICATION / LOGIN WORKFLOW
@@ -264,10 +268,10 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
         if (!mounted) return;
 
         // Navigate to Senior Dashboard
-        Navigator.pushAndRemoveUntil(
+        await navigateToProtectedDashboard(
           context,
-          MaterialPageRoute(builder: (_) => const SeniorDashboardScreen()),
-          (route) => false,
+          targetRole: user.role,
+          clearStack: true,
         );
       }
     } catch (e) {

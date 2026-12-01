@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import Boolean, DECIMAL, ForeignKey, LargeBinary, String, Text
+from sqlalchemy import Boolean, DECIMAL, DateTime, ForeignKey, LargeBinary, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -17,8 +17,8 @@ class Device(Base, UUIDMixin):
     platform: Mapped[str] = mapped_column(String(20), nullable=False)  # android, ios, web
     device_model: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     app_version: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
-    last_active_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    last_active_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 class RefreshToken(Base, UUIDMixin):
@@ -27,9 +27,9 @@ class RefreshToken(Base, UUIDMixin):
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
     device_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("devices.id", ondelete="CASCADE"), nullable=False)
     token_hash: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 class LoginSession(Base, UUIDMixin):
@@ -41,7 +41,7 @@ class LoginSession(Base, UUIDMixin):
     user_agent: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_successful: Mapped[bool] = mapped_column(Boolean, nullable=False)
     failure_reason: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 class FaceProfile(Base, UUIDMixin, TimestampMixin):
@@ -55,4 +55,3 @@ class FaceProfile(Base, UUIDMixin, TimestampMixin):
     quality_score: Mapped[float] = mapped_column(DECIMAL(4, 3), nullable=False)
     liveness_score: Mapped[float] = mapped_column(DECIMAL(4, 3), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-

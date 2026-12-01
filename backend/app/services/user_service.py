@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,11 +18,11 @@ class UserService:
     """
 
     @staticmethod
-    async def get_user_with_profiles(db: AsyncSession, user_id: uuid.UUID) -> Optional[User]:
+    async def get_user_with_profiles(db: AsyncSession, user_id: Union[uuid.UUID, str]) -> Optional[User]:
         """Fetch user with all associated profiles preloaded."""
         stmt = (
             select(User)
-            .where(User.id == user_id)
+            .where(User.id == str(user_id))
             .options(
                 selectinload(User.senior_profile),
                 selectinload(User.family_profile),
@@ -34,7 +34,7 @@ class UserService:
         return result.scalars().first()
 
     @classmethod
-    async def get_user_detail(cls, db: AsyncSession, user_id: uuid.UUID) -> UserDetailResponse:
+    async def get_user_detail(cls, db: AsyncSession, user_id: Union[uuid.UUID, str]) -> UserDetailResponse:
         """Construct full user detail response with role-specific profile data."""
         user = await cls.get_user_with_profiles(db, user_id)
         if not user:

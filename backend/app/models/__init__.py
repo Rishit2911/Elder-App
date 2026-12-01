@@ -1,13 +1,15 @@
 from app.database.base import Base
 from app.models.users import User, SeniorProfile, FamilyProfile, CaregiverProfile, DoctorProfile, UserConsent
-from app.models.family import FamilyRelationship, FamilyInvitation, AccessPermission, FamilyPhoto, FamilyNote
-from app.models.healthcare import (
-    HealthRecord, Prescription, Medicine, MedicineSchedule, MedicineLog,
-    HealthDocumentRecord, SeniorAllergyCondition
+from app.models.family import (
+    FamilyRelationship, FamilyInvitation, AccessPermission, FamilyPhoto, FamilyNote
 )
-from app.models.emergency import EmergencyContact, SOSEvent
+from app.models.healthcare import (
+    HealthRecord, Prescription, Medicine, MedicineSchedule, MedicineIntakeLog, MedicineLog,
+    DailyReminder, HealthReading, HealthDocumentRecord, SeniorAllergyCondition
+)
+from app.models.emergency import EmergencyContact, SosEvent, SOSEvent
 from app.models.caregivers import (
-    Service, CaregiverQualification, CaregiverVerificationDocument,
+    Service, Agency, CaregiverQualification, CaregiverVerificationDocument,
     CaregiverAvailability, CaregiverUnavailableDate, Booking,
     BookingStatusHistory, CaregiverVisitReport, MarketplaceDispute
 )
@@ -15,7 +17,7 @@ from app.models.biometrics import Device, RefreshToken, LoginSession, FaceProfil
 from app.models.appointments import DoctorAppointment, LabBooking
 from app.models.communication import (
     FamilyUpdate, UpdateAttachment, Notification, NotificationPreference,
-    ActivityLog, DeviceToken
+    ActivityLog, DeviceToken, AIChatHistory
 )
 from app.models.payments import SubscriptionPlan, Subscription, Payment, Review, AuditLog
 from app.models.assistant import AIConversation, AIMessage, AIActionLog
@@ -37,12 +39,17 @@ __all__ = [
     "Prescription",
     "Medicine",
     "MedicineSchedule",
+    "MedicineIntakeLog",
     "MedicineLog",
+    "DailyReminder",
+    "HealthReading",
     "HealthDocumentRecord",
     "SeniorAllergyCondition",
     "EmergencyContact",
+    "SosEvent",
     "SOSEvent",
     "Service",
+    "Agency",
     "CaregiverQualification",
     "CaregiverVerificationDocument",
     "CaregiverAvailability",
@@ -63,6 +70,7 @@ __all__ = [
     "NotificationPreference",
     "ActivityLog",
     "DeviceToken",
+    "AIChatHistory",
     "SubscriptionPlan",
     "Subscription",
     "Payment",
@@ -72,4 +80,3 @@ __all__ = [
     "AIMessage",
     "AIActionLog",
 ]
-

@@ -18,7 +18,7 @@ class User(Base, UUIDMixin, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
-    # Relationships with eager selectin loading for async IO safety
+    # Relationships
     senior_profile = relationship("SeniorProfile", back_populates="user", uselist=False, cascade="all, delete-orphan", lazy="selectin")
     family_profile = relationship("FamilyProfile", back_populates="user", uselist=False, cascade="all, delete-orphan", lazy="selectin")
     caregiver_profile = relationship("CaregiverProfile", back_populates="user", uselist=False, cascade="all, delete-orphan", lazy="selectin")
@@ -30,7 +30,7 @@ class UserConsent(Base, UUIDMixin):
     __tablename__ = "user_consents"
 
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
-    consent_type: Mapped[str] = mapped_column(String(50), nullable=False)  # biometric_face_auth, health_data_sharing
+    consent_type: Mapped[str] = mapped_column(String(50), nullable=False)
     consent_version: Mapped[str] = mapped_column(String(20), default="1.0", nullable=False)
     is_granted: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     granted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
@@ -44,7 +44,7 @@ class SeniorProfile(Base, UUIDMixin, TimestampMixin):
 
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
     full_name: Mapped[str] = mapped_column(String(150), nullable=False)
-    preferred_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # e.g., "दादाजी"
+    preferred_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     date_of_birth: Mapped[date] = mapped_column(Date, nullable=False)
     gender: Mapped[str] = mapped_column(String(20), nullable=False)
     blood_group: Mapped[Optional[str]] = mapped_column(String(5), nullable=True)
@@ -116,4 +116,3 @@ class DoctorProfile(Base, UUIDMixin, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True, nullable=False)
 
     user = relationship("User", back_populates="doctor_profile")
-

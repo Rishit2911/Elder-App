@@ -1,3 +1,5 @@
+import base64
+import binascii
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -6,6 +8,27 @@ from jose import jwt, JWTError
 from passlib.context import CryptContext
 
 from app.core.config import settings
+
+
+# Helper to decode the biometric master key flexibly (hex or base64)
+def _derive_biometric_key() -> bytes:
+    """Return a 32-byte AES-256-GCM key.
+    The ``BIOMETRIC_MASTER_KEY`` may be stored as a 64-char hex string or a
+    base64-encoded 32-byte key. Validates that exactly 32 bytes are produced.
+    """
+    raw = (settings.BIOMETRIC_MASTER_KEY or "").strip()
+    if not raw:
+        raise ValueError("BIOMETRIC_MASTER_KEY is not configured in backend/.env")
+    try:
+        key = bytes.fromhex(raw)
+    except ValueError:
+        try:
+            key = base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("BIOMETRIC_MASTER_KEY must be valid 64-char hex or base64") from exc
+    if len(key) != 32:
+        raise ValueError("BIOMETRIC_MASTER_KEY must decode to 32 bytes for AES-256-GCM")
+    return key
 
 # Password hashing context using Argon2id
 pwd_context = CryptContext(
@@ -78,7 +101,7 @@ def encrypt_face_embedding(embedding_bytes: bytes) -> Tuple[bytes, bytes, bytes]
     Encrypts a 512-D float embedding vector using AES-256-GCM.
     Returns: (ciphertext, iv, auth_tag)
     """
-    key = bytes.fromhex(settings.BIOMETRIC_MASTER_KEY[:64])
+    key = _derive_biometric_key()
     aesgcm = AESGCM(key)
     iv = os.urandom(12)  # 96-bit random IV for GCM
     
@@ -93,7 +116,7 @@ def decrypt_face_embedding(ciphertext: bytes, iv: bytes, tag: bytes) -> bytes:
     """
     Decrypts an AES-256-GCM encrypted face embedding.
     """
-    key = bytes.fromhex(settings.BIOMETRIC_MASTER_KEY[:64])
+    key = _derive_biometric_key()
     aesgcm = AESGCM(key)
     encrypted_with_tag = ciphertext + tag
     return aesgcm.decrypt(iv, encrypted_with_tag, None)

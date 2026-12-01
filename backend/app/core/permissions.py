@@ -30,7 +30,7 @@ async def get_current_user(
     payload: dict = Depends(get_current_user_payload),
     db: AsyncSession = Depends(get_db)
 ) -> User:
-    """Load the current authenticated User model from PostgreSQL."""
+    """Load the current authenticated User model from MySQL."""
     user_id_str = payload.get("sub")
     if not user_id_str:
         raise HTTPException(
@@ -39,17 +39,9 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    try:
-        user_id = uuid.UUID(user_id_str)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Malformed token user identifier"
-        )
-
     stmt = (
         select(User)
-        .where(User.id == user_id)
+        .where(User.id == str(user_id_str))
         .options(
             selectinload(User.senior_profile),
             selectinload(User.family_profile),

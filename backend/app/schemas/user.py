@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 class SeniorProfileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id: UUID
+    id: Union[UUID, str]
     full_name: str = Field(..., alias="fullName")
     preferred_name: Optional[str] = Field(None, alias="preferredName")
     date_of_birth: Optional[date] = Field(None, alias="dateOfBirth")
@@ -23,7 +23,7 @@ class SeniorProfileResponse(BaseModel):
 class FamilyProfileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id: UUID
+    id: Union[UUID, str]
     full_name: str = Field(..., alias="fullName")
     alternate_phone: Optional[str] = Field(None, alias="alternatePhone")
     relationship_description: Optional[str] = Field(None, alias="relationshipDescription")
@@ -32,7 +32,7 @@ class FamilyProfileResponse(BaseModel):
 class UserDetailResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
-    id: UUID
+    id: Union[UUID, str]
     full_name: str = Field(..., alias="fullName")
     email: Optional[str] = None
     phone_number: str = Field(..., alias="phoneNumber")

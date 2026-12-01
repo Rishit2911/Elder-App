@@ -1,26 +1,25 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from sqlalchemy import select
-from app.database.connection import AsyncSessionLocal, engine
+from app.database.connection import AsyncSessionLocal
 from app.models.users import User, SeniorProfile, FamilyProfile, CaregiverProfile, UserConsent
 from app.models.family import FamilyRelationship, AccessPermission
-from app.models.biometrics import FaceProfile
 from app.core.security import hash_password
-from app.services.face_service import face_service
-from tests.test_phase2_backend import create_test_face_image
 
 
 async def seed():
-    print("🌱 Connecting to database to seed demo users...")
+    print("🌱 Connecting to MySQL to seed demo users...")
     async with AsyncSessionLocal() as db:
         # 1. Senior Citizen: +919876543210
         senior_stmt = select(User).where(User.phone_number == "+919876543210")
         existing_senior = (await db.execute(senior_stmt)).scalars().first()
+        senior_profile = None
+
         if not existing_senior:
             senior_user = User(
                 phone_number="+919876543210",
@@ -36,7 +35,7 @@ async def seed():
             senior_profile = SeniorProfile(
                 user_id=senior_user.id,
                 full_name="Kailash Chand Sharma",
-                preferred_name="दादाजी",
+                preferred_name="Dadaji",
                 date_of_birth=datetime(1948, 3, 20).date(),
                 gender="male",
                 blood_group="B+",
@@ -48,30 +47,14 @@ async def seed():
             db.add(senior_profile)
             await db.flush()
 
-            # Consent
             consent = UserConsent(
                 user_id=senior_user.id,
-                consent_type="biometric_face_auth",
+                consent_type="health_data_sharing",
                 consent_version="1.0",
                 is_granted=True
             )
             db.add(consent)
-
-            # Face Profile
-            face_bytes = create_test_face_image()
-            ciphertext, iv, tag, q_score, l_score = face_service.process_and_encrypt_enrollment(face_bytes)
-            face_prof = FaceProfile(
-                user_id=senior_user.id,
-                encrypted_embedding=ciphertext,
-                encryption_iv=iv,
-                encryption_tag=tag,
-                model_version="arcface_r50_v1",
-                quality_score=q_score,
-                liveness_score=l_score,
-                is_active=True
-            )
-            db.add(face_prof)
-            print("✅ Senior Citizen +919876543210 (Kailash Chand Sharma) created & face enrolled.")
+            print("✅ Senior Citizen +919876543210 (Kailash Chand Sharma) created.")
         else:
             senior_user = existing_senior
             senior_prof_stmt = select(SeniorProfile).where(SeniorProfile.user_id == senior_user.id)
@@ -164,9 +147,8 @@ async def seed():
             print("ℹ️ Caregiver +919845678901 already exists.")
 
         await db.commit()
-    print("🎉 All demo accounts successfully committed to PostgreSQL database seniorcare_db!")
+    print("🎉 All demo accounts successfully committed to MySQL database seniorcare_db!")
 
 
 if __name__ == "__main__":
     asyncio.run(seed())
-

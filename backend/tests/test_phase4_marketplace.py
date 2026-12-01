@@ -30,6 +30,14 @@ from app.services.storage_service import StorageService
 from app.services.visit_report_service import VisitReportService
 
 
+def _make_mock_db() -> AsyncMock:
+    """Create an AsyncSession mock where synchronous add/add_all do not create unawaited coroutines."""
+    mock_db = AsyncMock()
+    mock_db.add = MagicMock()
+    mock_db.add_all = MagicMock()
+    return mock_db
+
+
 # ==============================================================================
 # 1. CAREGIVER PROFILE & AVAILABILITY TESTS
 # ==============================================================================
@@ -37,7 +45,7 @@ from app.services.visit_report_service import VisitReportService
 class TestCaregiverProfileAndAvailability:
     @pytest.mark.asyncio
     async def test_update_profile_success(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         caregiver_id = uuid.uuid4()
         profile = CaregiverProfile(
             id=caregiver_id,
@@ -76,7 +84,7 @@ class TestCaregiverProfileAndAvailability:
 
     @pytest.mark.asyncio
     async def test_add_overlapping_availability_slot_rejected(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         caregiver_id = uuid.uuid4()
         existing = CaregiverAvailability(
             id=uuid.uuid4(),
@@ -109,7 +117,7 @@ class TestCaregiverProfileAndAvailability:
 class TestCaregiverVerificationWorkflow:
     @pytest.mark.asyncio
     async def test_upload_invalid_magic_bytes_rejected(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         fake_exe = b"MZ\x90\x00\x03\x00" + b"\x00" * 50
         with pytest.raises(HTTPException) as exc_info:
             await CaregiverService.upload_verification_document(
@@ -125,7 +133,7 @@ class TestCaregiverVerificationWorkflow:
 
     @pytest.mark.asyncio
     async def test_admin_approve_and_suspend_caregiver(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         caregiver_id = uuid.uuid4()
         profile = CaregiverProfile(
             id=caregiver_id,
@@ -165,7 +173,7 @@ class TestCaregiverVerificationWorkflow:
 class TestCaregiverDiscoveryAndSearch:
     @pytest.mark.asyncio
     async def test_search_filters_and_sorting(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         cg1 = CaregiverProfile(
             id=uuid.uuid4(), user_id=uuid.uuid4(), full_name="Caregiver A",
             gender="female", experience_years=6, hourly_rate=250.0,
@@ -198,7 +206,7 @@ class TestCaregiverDiscoveryAndSearch:
 class TestBookingEngineAndConcurrency:
     @pytest.mark.asyncio
     async def test_create_booking_success(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         senior_id = uuid.uuid4()
         user_id = uuid.uuid4()
         caregiver_id = uuid.uuid4()
@@ -250,7 +258,7 @@ class TestBookingEngineAndConcurrency:
 
     @pytest.mark.asyncio
     async def test_double_booking_concurrency_overlap_rejected(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         caregiver_id = uuid.uuid4()
         now = datetime.now(timezone.utc) + timedelta(days=1)
 
@@ -297,7 +305,7 @@ class TestBookingEngineAndConcurrency:
 
     @pytest.mark.asyncio
     async def test_caregiver_accept_and_reject_transitions(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         caregiver_user_id = uuid.uuid4()
         caregiver = CaregiverProfile(id=uuid.uuid4(), user_id=caregiver_user_id, full_name="CG", gender="f", hourly_rate=200, experience_years=2, service_city="Jaipur")
         booking = Booking(
@@ -335,7 +343,7 @@ class TestBookingEngineAndConcurrency:
 class TestVisitReportExecution:
     @pytest.mark.asyncio
     async def test_check_in_and_visit_report_submission(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         caregiver_user_id = uuid.uuid4()
         caregiver = CaregiverProfile(id=uuid.uuid4(), user_id=caregiver_user_id, full_name="CG", gender="f", hourly_rate=200, experience_years=2, service_city="Jaipur")
         booking = Booking(
@@ -389,7 +397,7 @@ class TestVisitReportExecution:
 class TestReviewsAndRatingAggregation:
     @pytest.mark.asyncio
     async def test_review_submission_updates_caregiver_rating_average(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         booker_id = uuid.uuid4()
         caregiver_id = uuid.uuid4()
         caregiver = CaregiverProfile(
@@ -437,7 +445,7 @@ class TestReviewsAndRatingAggregation:
 class TestDoctorDirectoryAndDirectContact:
     @pytest.mark.asyncio
     async def test_search_doctors_and_direct_phone_number(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         doc = DoctorProfile(
             id=uuid.uuid4(),
             user_id=uuid.uuid4(),
@@ -473,7 +481,7 @@ class TestDoctorDirectoryAndDirectContact:
 
     @pytest.mark.asyncio
     async def test_doctor_availability_response_when_not_provided(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         doc_no_hours = DoctorProfile(
             id=uuid.uuid4(), user_id=uuid.uuid4(), full_name="Dr. Unknown",
             specialization="General", medical_license_number="LIC-1",
@@ -496,7 +504,7 @@ class TestDoctorDirectoryAndDirectContact:
 class TestMarketplaceDisputesWorkflow:
     @pytest.mark.asyncio
     async def test_file_and_resolve_dispute(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         user_id = uuid.uuid4()
         booking = Booking(
             id=uuid.uuid4(), caregiver_id=uuid.uuid4(), senior_id=uuid.uuid4(),
@@ -552,7 +560,7 @@ class TestMarketplaceDisputesWorkflow:
 class TestMarketplacePaymentFoundation:
     @pytest.mark.asyncio
     async def test_create_payment_amount_mismatch_rejected(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         booking_id = uuid.uuid4()
         user_id = uuid.uuid4()
         booking = Booking(
@@ -585,7 +593,7 @@ class TestMarketplacePaymentFoundation:
 
     @pytest.mark.asyncio
     async def test_create_and_confirm_cash_payment_success(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         booking_id = uuid.uuid4()
         senior_id = uuid.uuid4()
         caregiver_user_id = uuid.uuid4()
@@ -653,7 +661,7 @@ class TestMarketplacePaymentFoundation:
 
     @pytest.mark.asyncio
     async def test_unauthorized_user_cannot_confirm_payment(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         booking = Booking(
             id=uuid.uuid4(),
             caregiver_id=uuid.uuid4(),
@@ -704,7 +712,7 @@ class TestMarketplacePaymentFoundation:
 class TestDoctorDirectoryAdminControls:
     @pytest.mark.asyncio
     async def test_admin_toggle_doctor_verification_and_active(self):
-        mock_db = AsyncMock()
+        mock_db = _make_mock_db()
         doc_id = uuid.uuid4()
         doctor = DoctorProfile(
             id=doc_id,

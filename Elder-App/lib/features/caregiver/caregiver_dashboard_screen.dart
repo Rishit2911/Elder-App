@@ -1,14 +1,11 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../core/utils/auth_navigation_helper.dart';
 import '../../core/widgets/circular_sos_button.dart';
 import '../../data/models/caregiver_model.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/app_mock_data.dart';
-import '../auth/login_screen.dart';
-import '../family/family_dashboard_screen.dart';
-import '../senior/senior_dashboard_screen.dart';
-import '../admin/admin_dashboard_screen.dart';
 import 'visit_detail_screen.dart';
 
 class CaregiverDashboardScreen extends StatefulWidget {
@@ -44,6 +41,7 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
   }
 
   void _showRoleSwitchDialog(BuildContext context) {
+    if (!canSwitchPersona()) return;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -53,9 +51,11 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              Navigator.pushReplacement(
+              navigateToProtectedDashboard(
                 context,
-                MaterialPageRoute(builder: (_) => const SeniorDashboardScreen()),
+                targetRole: UserRole.senior,
+                replace: true,
+                isPersonaSwitch: true,
               );
             },
             child: const Text('Senior Citizen View'),
@@ -63,9 +63,11 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              Navigator.pushReplacement(
+              navigateToProtectedDashboard(
                 context,
-                MaterialPageRoute(builder: (_) => const FamilyDashboardScreen()),
+                targetRole: UserRole.family,
+                replace: true,
+                isPersonaSwitch: true,
               );
             },
             child: const Text('Family Guardian View'),
@@ -73,9 +75,11 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              Navigator.pushReplacement(
+              navigateToProtectedDashboard(
                 context,
-                MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
+                targetRole: UserRole.admin,
+                replace: true,
+                isPersonaSwitch: true,
               );
             },
             child: const Text('Admin Console View'),
@@ -98,20 +102,15 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
           ],
         ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.swap_horiz_rounded, color: AppColors.navy),
-            tooltip: 'Switch Role',
-            onPressed: () => _showRoleSwitchDialog(context),
-          ),
+          if (canSwitchPersona())
+            IconButton(
+              icon: const Icon(Icons.swap_horiz_rounded, color: AppColors.navy),
+              tooltip: 'Switch Role',
+              onPressed: () => _showRoleSwitchDialog(context),
+            ),
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: AppColors.navy),
-            onPressed: () {
-              Navigator.pushAndRemoveUntil(
-                context,
-                MaterialPageRoute(builder: (_) => const LoginScreen(initialRole: UserRole.caregiver)),
-                (route) => false,
-              );
-            },
+            onPressed: () => performSignOut(context, initialRole: UserRole.caregiver),
           ),
         ],
       ),

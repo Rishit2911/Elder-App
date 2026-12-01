@@ -1,46 +1,349 @@
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../data/models/sos_contact_model.dart';
-import '../../data/repositories/app_mock_data.dart';
-import '../../data/services/api_service.dart';
+import '../../data/services/health_api_service.dart';
 
 class EmergencySosScreen extends StatefulWidget {
-  const EmergencySosScreen({super.key});
+  final HealthApiService? apiService;
+  final Future<Position> Function()? locationProvider;
+
+  const EmergencySosScreen({
+    super.key,
+    this.apiService,
+    this.locationProvider,
+  });
 
   @override
   State<EmergencySosScreen> createState() => _EmergencySosScreenState();
 }
 
 class _EmergencySosScreenState extends State<EmergencySosScreen> {
-  final ApiService _api = ApiService();
-  bool isAlertDispatched = false;
-  bool isSirenActive = false;
-  String? _activeSosEventId;
+  late final HealthApiService _apiService;
 
-  Future<void> _triggerEmergencyDispatch() async {
-    setState(() {
-      isAlertDispatched = true;
-    });
+  List<SOSContactModel> _contacts = [];
+  List<Map<String, dynamic>> _sosHistory = [];
+  bool _isLoading = true;
+  bool isAlertDispatched = false;
+  String? _activeSosEventId;
+  int _alertedContactsCount = 0;
+  bool isSirenActive = false;
+  Position? _currentPosition;
+  String? _locationError;
+  bool _isLocating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _apiService = widget.apiService ?? HealthApiService();
+    _loadData();
+  }
+
+  Future<Position?> _resolveLiveLocation() async {
+    if (mounted) {
+      setState(() {
+        _isLocating = true;
+        _locationError = null;
+      });
+    }
 
     try {
-      final res = await _api.triggerSOS();
-      if (res['sos_event_id'] != null) {
-        _activeSosEventId = res['sos_event_id'].toString();
+      if (widget.locationProvider != null) {
+        final pos = await widget.locationProvider!();
+        if (mounted) {
+          setState(() {
+            _currentPosition = pos;
+            _isLocating = false;
+          });
+        }
+        return pos;
       }
-    } catch (_) {}
 
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'EMERGENCY ALERT BROADCAST: High-priority SMS & Push sent to Emergency Responders.${_activeSosEventId != null ? ' (Event ID: ${_activeSosEventId!.substring(0, 8)})' : ''}',
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          setState(() {
+            _locationError = 'GPS is disabled. Please enable Location Services to share your live coordinates.';
+            _isLocating = false;
+          });
+        }
+        return null;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (mounted) {
+          setState(() {
+            _locationError = permission == LocationPermission.deniedForever
+                ? 'Location permission permanently denied. Please enable it in device settings.'
+                : 'Location permission denied. Please grant location access for SOS.';
+            _isLocating = false;
+          });
+        }
+        return null;
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+      ).timeout(const Duration(seconds: 8));
+
+      if (mounted) {
+        setState(() {
+          _currentPosition = pos;
+          _isLocating = false;
+        });
+      }
+      return pos;
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _locationError = 'Unable to acquire live GPS location ($e).';
+          _isLocating = false;
+        });
+      }
+      return null;
+    }
+  }
+
+  Future<void> _loadData() async {
+    setState(() => _isLoading = true);
+    try {
+      final contacts = await _apiService.fetchEmergencyContacts();
+      final history = await _apiService.fetchSOSHistory().catchError((_) => <Map<String, dynamic>>[]);
+      if (mounted) {
+        setState(() {
+          _contacts = contacts;
+          _sosHistory = history;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _isLoading = false);
+    }
+    await _resolveLiveLocation();
+  }
+
+  Future<void> _triggerEmergencyDispatch() async {
+    setState(() => _isLoading = true);
+    try {
+      final pos = _currentPosition ?? await _resolveLiveLocation();
+      if (pos == null) {
+        if (mounted) {
+          setState(() => _isLoading = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                _locationError ?? 'Live GPS coordinates are required to dispatch SOS. Please enable location access.',
+              ),
+              backgroundColor: Colors.red,
+              duration: const Duration(seconds: 5),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+        return;
+      }
+
+      final res = await _apiService.triggerSOS(
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        approximateAddress:
+            'GPS (${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)})',
+      );
+
+      final history = await _apiService.fetchSOSHistory().catchError((_) => <Map<String, dynamic>>[]);
+
+      setState(() {
+        isAlertDispatched = true;
+        _activeSosEventId = res['sos_event_id']?.toString();
+        _alertedContactsCount = (res['notified_contacts_count'] as num?)?.toInt() ?? _contacts.length;
+        _sosHistory = history;
+        _isLoading = false;
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'EMERGENCY ALERT BROADCAST DISPATCHED!\n${res['message'] ?? 'Alert sent to contacts and emergency services.'}',
+            ),
+            backgroundColor: AppColors.coralRed,
+            duration: const Duration(seconds: 6),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    } catch (e) {
+      setState(() => _isLoading = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to trigger SOS: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _resolveActiveSOS() async {
+    if (_activeSosEventId == null) {
+      setState(() => isAlertDispatched = false);
+      return;
+    }
+
+    try {
+      await _apiService.resolveSOS(_activeSosEventId!, 'resolved', notes: 'Senior tapped I am safe in app');
+      final history = await _apiService.fetchSOSHistory().catchError((_) => <Map<String, dynamic>>[]);
+      setState(() {
+        isAlertDispatched = false;
+        _activeSosEventId = null;
+        _sosHistory = history;
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Emergency incident marked as resolved.'), backgroundColor: AppColors.mintGreen),
+        );
+      }
+    } catch (e) {
+      setState(() => isAlertDispatched = false);
+    }
+  }
+
+  void _showAddContactDialog() {
+    final nameCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    String selectedRel = 'Family Member';
+    int selectedPriority = 2;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Row(
+            children: [
+              Icon(Icons.person_add_rounded, color: AppColors.coralRed),
+              SizedBox(width: 10),
+              Text('Add Emergency Contact', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Contact Name *',
+                    hintText: 'e.g. Ramesh (Son)',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(
+                    labelText: 'Phone Number *',
+                    hintText: 'e.g. +91 98112 33445',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: selectedRel,
+                  decoration: const InputDecoration(labelText: 'Relationship'),
+                  items: const [
+                    DropdownMenuItem(value: 'Family Member', child: Text('Family Member')),
+                    DropdownMenuItem(value: 'Son', child: Text('Son')),
+                    DropdownMenuItem(value: 'Daughter', child: Text('Daughter')),
+                    DropdownMenuItem(value: 'Doctor', child: Text('Doctor')),
+                    DropdownMenuItem(value: 'Neighbor', child: Text('Neighbor')),
+                    DropdownMenuItem(value: 'Ambulance / Helpline', child: Text('Ambulance / Helpline')),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) setModalState(() => selectedRel = val);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.coralRed),
+              onPressed: () async {
+                if (nameCtrl.text.trim().isEmpty || phoneCtrl.text.trim().isEmpty) {
+                  return;
+                }
+                Navigator.pop(ctx);
+                try {
+                  await _apiService.addEmergencyContact(
+                    name: nameCtrl.text.trim(),
+                    phone: phoneCtrl.text.trim(),
+                    relationship: selectedRel,
+                    priority: selectedPriority,
+                  );
+                  await _loadData();
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('Added ${nameCtrl.text.trim()} to emergency contacts!'),
+                        backgroundColor: AppColors.mintGreen,
+                      ),
+                    );
+                  }
+                } catch (e) {
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Failed to add contact: $e'), backgroundColor: Colors.red),
+                    );
+                  }
+                }
+              },
+              child: const Text('Add Contact', style: TextStyle(color: Colors.white)),
+            ),
+          ],
         ),
-        backgroundColor: AppColors.coralRed,
-        duration: const Duration(seconds: 5),
-        behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  Future<void> _deleteContact(SOSContactModel contact) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete ${contact.name}?'),
+        content: const Text('Are you sure you want to remove this contact from emergency dispatch?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    try {
+      await _apiService.deleteEmergencyContact(contact.id);
+      await _loadData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Emergency contact removed.'), backgroundColor: AppColors.navy),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to delete: $e'), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
   void _callContact(SOSContactModel contact) {
@@ -48,18 +351,18 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
+        title: const Row(
           children: [
-            const Icon(Icons.phone_in_talk_rounded, color: AppColors.coralRed),
-            const SizedBox(width: 10),
-            const Text('Emergency Call', style: AppTextStyles.titleMedium),
+            Icon(Icons.phone_in_talk_rounded, color: AppColors.coralRed),
+            SizedBox(width: 10),
+            Text('Emergency Call', style: AppTextStyles.titleMedium),
           ],
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Direct offline emergency call to:\n', style: AppTextStyles.bodyMedium),
+            const Text('Direct offline emergency call to:\n', style: AppTextStyles.bodyMedium),
             Text(
               contact.name,
               style: AppTextStyles.titleMedium.copyWith(color: AppColors.navy),
@@ -75,7 +378,7 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
             ),
             const SizedBox(height: 12),
             const Text(
-              'Safety note: Native phone dialer will be launched directly without requiring internet or AI services.',
+              'Instant 1-tap dialing to connect with help immediately.',
               style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
             ),
           ],
@@ -94,7 +397,7 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content: Text('Calling ${contact.phoneNumber}...'),
+                  content: Text('Calling ${contact.name} (${contact.phoneNumber})...'),
                   backgroundColor: AppColors.coralRed,
                 ),
               );
@@ -124,301 +427,419 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
             fontSize: 22,
           ),
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Add Emergency Contact',
+            icon: const Icon(Icons.person_add_alt_1_rounded, color: AppColors.coralRed, size: 26),
+            onPressed: _showAddContactDialog,
+          ),
+        ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        child: Column(
-          children: [
-            // Prominent Circular SOS Hero Banner
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(22),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(26),
-                border: Border.all(color: AppColors.coralRed.withAlpha(80), width: 1.5),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.coralRed.withAlpha(25),
-                    blurRadius: 18,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
-              ),
-              child: Column(
-                children: [
-                  // Perfectly circular hero SOS trigger
-                  GestureDetector(
-                    onTap: _triggerEmergencyDispatch,
-                    child: Container(
-                      width: 105,
-                      height: 105,
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator(color: AppColors.coralRed))
+          : RefreshIndicator(
+              onRefresh: _loadData,
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                child: Column(
+                  children: [
+                    // Prominent Circular SOS Hero Banner
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(22),
                       decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: AppColors.coralRed,
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(26),
+                        border: Border.all(color: AppColors.coralRed.withOpacity(0.3), width: 1.5),
                         boxShadow: [
                           BoxShadow(
-                            color: AppColors.coralRed.withAlpha(120),
-                            blurRadius: 20,
-                            spreadRadius: 4,
+                            color: AppColors.coralRed.withOpacity(0.12),
+                            blurRadius: 18,
+                            offset: const Offset(0, 6),
                           ),
                         ],
-                        border: Border.all(color: Colors.white, width: 4),
                       ),
-                      child: const Center(
-                        child: Text(
-                          'SOS',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 32,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 2,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Tap SOS to Alert Family & Responders',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.navy,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Instant SMS, Push Notification, and GPS Coordinates sent to registered contacts.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: AppColors.textSecondary,
-                    ),
-                  ),
-
-                  if (isAlertDispatched) ...[
-                    const SizedBox(height: 14),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: AppColors.mintBg,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.mintGreen),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
+                      child: Column(
                         children: [
-                          Icon(Icons.check_circle_rounded, color: AppColors.mintGreen, size: 18),
-                          SizedBox(width: 8),
-                          Text(
-                            'Alert Broadcasted Successfully',
-                            style: TextStyle(
-                              color: AppColors.mintGreen,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 13,
+                          // Perfectly circular hero SOS trigger
+                          GestureDetector(
+                            onTap: _triggerEmergencyDispatch,
+                            child: Container(
+                              width: 115,
+                              height: 115,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: AppColors.coralRed,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: AppColors.coralRed.withOpacity(0.45),
+                                    blurRadius: 22,
+                                    spreadRadius: 6,
+                                  ),
+                                ],
+                                border: Border.all(color: Colors.white, width: 4),
+                              ),
+                              child: const Center(
+                                child: Text(
+                                  'SOS',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 34,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 2,
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
+
+                          const SizedBox(height: 16),
+                          const Text(
+                            'Tap SOS to Alert Family & Responders',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.navy,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          const Text(
+                            'Instant SMS, Push Notifications, and GPS Coordinates sent to registered contacts.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+
+                          if (isAlertDispatched) ...[
+                            const SizedBox(height: 16),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: AppColors.mintBg,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: AppColors.mintGreen),
+                              ),
+                              child: Column(
+                                children: [
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.check_circle_rounded, color: AppColors.mintGreen, size: 20),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'Alert Dispatched to $_alertedContactsCount Contacts!',
+                                        style: const TextStyle(
+                                          color: AppColors.mintGreen,
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ElevatedButton(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: AppColors.navy,
+                                      minimumSize: const Size(120, 36),
+                                    ),
+                                    onPressed: _resolveActiveSOS,
+                                    child: const Text('I am Safe (Dismiss Alert)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
-                  ],
-                ],
-              ),
-            ),
 
-            const SizedBox(height: 20),
+                    const SizedBox(height: 20),
 
-            // Emergency Location & Address
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppColors.cardBorder),
-              ),
-              child: Row(
-                children: [
-                  const CircleAvatar(
-                    backgroundColor: AppColors.coralLight,
-                    child: Icon(Icons.location_on_rounded, color: AppColors.coralRed),
-                  ),
-                  const SizedBox(width: 14),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Current Recorded Location',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textSecondary,
-                          ),
-                        ),
-                        SizedBox(height: 2),
-                        Text(
-                          '42 Lotus Villa, Palm Avenue, Sec 5',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.navy,
-                          ),
-                        ),
-                        Text(
-                          '28.5355° N, 77.3910° E (Accuracy: 5m)',
-                          style: TextStyle(fontSize: 11, color: AppColors.textLight),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.share_location_rounded, color: AppColors.primaryBlue),
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Location shared with Rajesh Sharma via SMS.'),
-                          behavior: SnackBarBehavior.floating,
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 20),
-
-            // DIRECT 1-TAP EMERGENCY CALLS
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Direct Emergency Calling',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.navy,
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-
-            ...AppMockData.sosContacts.map((contact) {
-              return Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: contact.isPrimary
-                        ? AppColors.coralRed.withAlpha(120)
-                        : AppColors.cardBorder,
-                    width: contact.isPrimary ? 1.5 : 1.0,
-                  ),
-                ),
-                child: ListTile(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                  leading: CircleAvatar(
-                    backgroundColor: contact.isPrimary
-                        ? AppColors.coralRed
-                        : AppColors.primaryLight,
-                    child: Icon(
-                      contact.icon,
-                      color: contact.isPrimary ? Colors.white : AppColors.primaryBlue,
-                    ),
-                  ),
-                  title: Text(
-                    contact.name,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 15,
-                      color: AppColors.navy,
-                    ),
-                  ),
-                  subtitle: Text(
-                    contact.role,
-                    style: AppTextStyles.bodySmall,
-                  ),
-                  trailing: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: contact.isPrimary
-                          ? AppColors.coralRed
-                          : AppColors.primaryBlue,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size(90, 42),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                    // Emergency Location & Address
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: AppColors.cardBorder),
                       ),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        children: [
+                          const CircleAvatar(
+                            backgroundColor: AppColors.coralLight,
+                            child: Icon(Icons.location_on_rounded, color: AppColors.coralRed),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Current Recorded Location',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _currentPosition != null
+                                      ? 'Live GPS Location Ready'
+                                      : (_isLocating ? 'Acquiring live GPS...' : 'GPS Location Unavailable'),
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.navy,
+                                  ),
+                                ),
+                                Text(
+                                  _currentPosition != null
+                                      ? '${_currentPosition!.latitude.toStringAsFixed(4)}, ${_currentPosition!.longitude.toStringAsFixed(4)} (Accuracy: ±${_currentPosition!.accuracy.toStringAsFixed(0)}m)'
+                                      : (_locationError ?? 'Tap refresh to fetch device GPS coordinates'),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: _locationError != null ? AppColors.coralRed : AppColors.textLight,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Refresh GPS location',
+                            icon: const Icon(Icons.my_location_rounded, color: AppColors.primaryBlue),
+                            onPressed: _resolveLiveLocation,
+                          ),
+                        ],
+                      ),
                     ),
-                    onPressed: () => _callContact(contact),
-                    icon: const Icon(Icons.call_rounded, size: 18),
-                    label: const Text('Call', style: TextStyle(fontWeight: FontWeight.w700)),
-                  ),
-                ),
-              );
-            }),
 
-            const SizedBox(height: 16),
+                    const SizedBox(height: 20),
 
-            // Siren / Sound alarm for home
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: isSirenActive ? AppColors.coralLight : Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: isSirenActive ? AppColors.coralRed : AppColors.cardBorder,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    isSirenActive
-                        ? Icons.volume_up_rounded
-                        : Icons.volume_off_rounded,
-                    color: AppColors.coralRed,
-                    size: 28,
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    // DIRECT 1-TAP EMERGENCY CALLS
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          'Audible Room Siren',
+                          'Direct Emergency Calling',
                           style: TextStyle(
-                            fontSize: 15,
+                            fontSize: 18,
                             fontWeight: FontWeight.w800,
                             color: AppColors.navy,
                           ),
                         ),
-                        Text(
-                          isSirenActive
-                              ? 'Alarm is sounding loudly!'
-                              : 'Plays loud sound to alert people in home',
-                          style: AppTextStyles.bodySmall,
+                        TextButton.icon(
+                          onPressed: _showAddContactDialog,
+                          icon: const Icon(Icons.add_rounded, size: 18, color: AppColors.coralRed),
+                          label: const Text('+ Add', style: TextStyle(color: AppColors.coralRed)),
                         ),
                       ],
                     ),
-                  ),
-                  Switch(
-                    value: isSirenActive,
-                    activeThumbColor: AppColors.coralRed,
-                    onChanged: (val) {
-                      setState(() {
-                        isSirenActive = val;
-                      });
-                    },
-                  ),
-                ],
+                    const SizedBox(height: 10),
+
+                    if (_contacts.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Text('No emergency contacts found. Add one above.'),
+                      )
+                    else
+                      ..._contacts.map((contact) {
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: contact.isPrimary
+                                  ? AppColors.coralRed.withOpacity(0.5)
+                                  : AppColors.cardBorder,
+                              width: contact.isPrimary ? 1.5 : 1.0,
+                            ),
+                          ),
+                          child: ListTile(
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                            leading: CircleAvatar(
+                              backgroundColor: contact.isPrimary
+                                  ? AppColors.coralRed
+                                  : AppColors.primaryLight,
+                              child: Icon(
+                                contact.icon,
+                                color: contact.isPrimary ? Colors.white : AppColors.primaryBlue,
+                              ),
+                            ),
+                            title: Text(
+                              contact.name,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 15,
+                                color: AppColors.navy,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '${contact.role} • ${contact.phoneNumber}',
+                              style: AppTextStyles.bodySmall,
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: contact.isPrimary
+                                        ? AppColors.coralRed
+                                        : AppColors.primaryBlue,
+                                    foregroundColor: Colors.white,
+                                    minimumSize: const Size(80, 38),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  ),
+                                  onPressed: () => _callContact(contact),
+                                  icon: const Icon(Icons.call_rounded, size: 16),
+                                  label: const Text('Call', style: TextStyle(fontWeight: FontWeight.w700)),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.delete_outline_rounded, color: Colors.grey, size: 20),
+                                  tooltip: 'Delete Contact',
+                                  onPressed: () => _deleteContact(contact),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }),
+
+                    const SizedBox(height: 16),
+
+                    // Siren / Sound alarm for home
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: isSirenActive ? AppColors.coralLight : Colors.white,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: isSirenActive ? AppColors.coralRed : AppColors.cardBorder,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            isSirenActive
+                                ? Icons.volume_up_rounded
+                                : Icons.volume_off_rounded,
+                            color: AppColors.coralRed,
+                            size: 28,
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Audible Room Siren',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.navy,
+                                  ),
+                                ),
+                                Text(
+                                  isSirenActive
+                                      ? 'Alarm is sounding loudly!'
+                                      : 'Plays loud sound to alert people in home',
+                                  style: AppTextStyles.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            value: isSirenActive,
+                            activeThumbColor: AppColors.coralRed,
+                            onChanged: (val) {
+                              setState(() {
+                                isSirenActive = val;
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 24),
+
+                    // Live SOS History from PostgreSQL
+                    if (_sosHistory.isNotEmpty) ...[
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Recent Emergency SOS Logs',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.navy,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      ..._sosHistory.take(5).map((ev) {
+                        final isAct = ev['status'] == 'active';
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: isAct ? AppColors.coralRed.withOpacity(0.5) : AppColors.cardBorder,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                isAct ? Icons.warning_rounded : Icons.check_circle_rounded,
+                                color: isAct ? AppColors.coralRed : AppColors.mintGreen,
+                                size: 20,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'SOS Alert - ${ev['status'].toString().toUpperCase()}',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                        color: isAct ? AppColors.coralRed : AppColors.navy,
+                                      ),
+                                    ),
+                                    Text(
+                                      '${ev['address']} (${ev['latitude']}, ${ev['longitude']})',
+                                      style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Text(
+                                ev['triggered_at'] != null && ev['triggered_at'].toString().length >= 16
+                                    ? ev['triggered_at'].toString().substring(11, 16)
+                                    : '',
+                                style: const TextStyle(fontSize: 11, color: AppColors.textLight),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                      const SizedBox(height: 20),
+                    ],
+                  ],
+                ),
               ),
             ),
-          ],
-        ),
-      ),
     );
   }
 }

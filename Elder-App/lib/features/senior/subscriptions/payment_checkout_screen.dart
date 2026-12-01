@@ -3,6 +3,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
 import '../../../core/widgets/circular_sos_button.dart';
 import '../../../data/models/subscription_model.dart';
+import '../../../data/services/auth_api_service.dart';
 import '../../../data/services/payment_service.dart';
 import '../../../data/services/subscription_service.dart';
 import 'payment_failure_screen.dart';
@@ -11,11 +12,15 @@ import 'payment_success_screen.dart';
 class PaymentCheckoutScreen extends StatefulWidget {
   final SubscriptionPlanModel selectedPlan;
   final bool isYearly;
+  final SubscriptionService? subscriptionService;
+  final PaymentService? paymentService;
 
   const PaymentCheckoutScreen({
     super.key,
     required this.selectedPlan,
     this.isYearly = true,
+    this.subscriptionService,
+    this.paymentService,
   });
 
   @override
@@ -23,8 +28,8 @@ class PaymentCheckoutScreen extends StatefulWidget {
 }
 
 class _PaymentCheckoutScreenState extends State<PaymentCheckoutScreen> {
-  final SubscriptionService _subscriptionService = SubscriptionService();
-  final PaymentService _paymentService = PaymentService();
+  late final SubscriptionService _subscriptionService;
+  late final PaymentService _paymentService;
 
   bool _isProcessing = false;
   String _selectedPaymentMethod = 'razorpay_upi';
@@ -32,12 +37,14 @@ class _PaymentCheckoutScreenState extends State<PaymentCheckoutScreen> {
   double get basePrice =>
       widget.isYearly ? widget.selectedPlan.yearlyPriceInr : widget.selectedPlan.monthlyPriceInr;
 
-  double get gstTaxAmount => (basePrice * 0.18); // 18% Healthcare GST
-  double get totalAmount => basePrice + gstTaxAmount;
+  double get gstTaxAmount => double.parse((basePrice * 0.18).toStringAsFixed(2));
+  double get totalAmount => double.parse((basePrice + gstTaxAmount).toStringAsFixed(2));
 
   @override
   void initState() {
     super.initState();
+    _subscriptionService = widget.subscriptionService ?? SubscriptionService();
+    _paymentService = widget.paymentService ?? PaymentService();
     _paymentService.initialize();
   }
 
@@ -58,19 +65,39 @@ class _PaymentCheckoutScreenState extends State<PaymentCheckoutScreen> {
         billingInterval: widget.isYearly ? 'yearly' : 'monthly',
       );
 
-      final orderId = orderRes['gateway_order_id'] ?? 'order_${DateTime.now().millisecondsSinceEpoch}';
-      final keyId = orderRes['key_id'] ?? 'rzp_test_ElderlySevaMock';
+      final orderId = orderRes['gateway_order_id']?.toString() ?? '';
+      final keyId = orderRes['key_id']?.toString() ?? '';
+      final isGatewayConfigured = orderRes['razorpay_configured'] == true && keyId.isNotEmpty;
 
-      // 2. Open Razorpay Gateway Checkout
+      if (!isGatewayConfigured || orderId.isEmpty) {
+        if (!mounted) return;
+        setState(() => _isProcessing = false);
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PaymentFailureScreen(
+              errorCode: 'GATEWAY_UNCONFIGURED',
+              errorMessage: orderRes['note']?.toString() ??
+                  'Live Razorpay credentials are not configured. Payment cannot be completed.',
+              plan: widget.selectedPlan,
+              isYearly: widget.isYearly,
+            ),
+          ),
+        );
+        return;
+      }
+
+      final currentUser = AuthApiService().currentUser;
+
+      // 2. Open Razorpay Gateway Checkout (server-verified callback only)
       await _paymentService.openCheckout(
         keyId: keyId,
         orderId: orderId,
-        amountInr: totalAmount,
+        amountInr: (orderRes['total_amount_inr'] as num?)?.toDouble() ?? totalAmount,
         planName: '${widget.selectedPlan.name} (${widget.isYearly ? 'Annual' : 'Monthly'})',
-        userEmail: 'dadaji@elderlyseva.in',
-        userContact: '+919876543210',
+        userEmail: currentUser?.email ?? '',
+        userContact: currentUser?.phoneNumber ?? '',
         onSuccess: (verifiedOrderId, paymentId, signature) async {
-          debugPrint('[Checkout] Payment callback success: order=$verifiedOrderId, pay=$paymentId');
           await _verifyAndFinalize(
             orderId: verifiedOrderId.isNotEmpty ? verifiedOrderId : orderId,
             paymentId: paymentId,
@@ -104,16 +131,6 @@ class _PaymentCheckoutScreenState extends State<PaymentCheckoutScreen> {
           );
         },
       );
-
-      // On web/desktop fallback simulation:
-      await Future.delayed(const Duration(milliseconds: 1500));
-      if (_isProcessing && mounted) {
-        await _verifyAndFinalize(
-          orderId: orderId,
-          paymentId: 'pay_sim_${DateTime.now().millisecondsSinceEpoch}',
-          signature: 'sig_verified_mock_hmac_sha256',
-        );
-      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _isProcessing = false);
@@ -145,23 +162,39 @@ class _PaymentCheckoutScreenState extends State<PaymentCheckoutScreen> {
         planCode: widget.selectedPlan.planCode,
         planName: widget.selectedPlan.name,
         amountInr: totalAmount,
+        billingInterval: widget.isYearly ? 'yearly' : 'monthly',
       );
 
       if (!mounted) return;
       setState(() => _isProcessing = false);
 
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => PaymentSuccessScreen(
-            planName: widget.selectedPlan.name,
-            amountPaid: totalAmount,
-            orderId: orderId,
-            paymentId: paymentId,
-            verificationNote: verifyRes['message']?.toString(),
+      if (verifyRes['is_verified'] == true && verifyRes['status'] == 'captured') {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PaymentSuccessScreen(
+              planName: widget.selectedPlan.name,
+              amountPaid: totalAmount,
+              orderId: orderId,
+              paymentId: paymentId,
+              verificationNote: verifyRes['message']?.toString(),
+            ),
           ),
-        ),
-      );
+        );
+      } else {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => PaymentFailureScreen(
+              errorCode: 'UNVERIFIED',
+              errorMessage: verifyRes['message']?.toString() ??
+                  'Payment could not be verified by the server.',
+              plan: widget.selectedPlan,
+              isYearly: widget.isYearly,
+            ),
+          ),
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _isProcessing = false);

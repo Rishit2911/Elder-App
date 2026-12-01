@@ -16,7 +16,7 @@ class FamilyUpdate(Base, UUIDMixin):
     caption: Mapped[str] = mapped_column(Text, nullable=False)
     update_type: Mapped[str] = mapped_column(String(30), default="photo", nullable=False)  # photo, video, health_announcement
     is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     attachments = relationship("UpdateAttachment", back_populates="update", cascade="all, delete-orphan")
 
@@ -28,7 +28,7 @@ class UpdateAttachment(Base, UUIDMixin):
     attachment_s3_key: Mapped[str] = mapped_column(String(500), nullable=False)
     file_mime_type: Mapped[str] = mapped_column(String(50), nullable=False)
     file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     update = relationship("FamilyUpdate", back_populates="attachments")
 
@@ -43,8 +43,8 @@ class Notification(Base, UUIDMixin):
     deep_link_screen: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     reference_entity_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
-    sent_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
-    read_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class NotificationPreference(Base, UUIDMixin):
@@ -87,3 +87,15 @@ class DeviceToken(Base, UUIDMixin):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
+class AIChatHistory(Base, UUIDMixin):
+    __tablename__ = "ai_chat_history"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    senior_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("senior_profiles.id", ondelete="CASCADE"), nullable=True)
+    session_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)  # user, assistant, system
+    assistant_name: Mapped[str] = mapped_column(String(20), default="RAM", nullable=False)
+    message_text: Mapped[str] = mapped_column(Text, nullable=False)
+    intent_detected: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    is_private: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)

@@ -14,6 +14,9 @@ class SubscriptionService {
 
   final ApiService _api = ApiService();
 
+  @visibleForTesting
+  http.Client? testHttpClient;
+
   String get _baseUrl => _api.baseUrl;
 
   /// Headers with Authorization token for authenticated API calls.
@@ -23,7 +26,6 @@ class SubscriptionService {
       };
 
   Map<String, String> get _authHeader {
-    // Delegate to ApiService which tracks the JWT token from login
     final token = AuthApiService().accessToken;
     if (token != null && token.isNotEmpty) {
       return {'Authorization': 'Bearer $token'};
@@ -31,90 +33,79 @@ class SubscriptionService {
     return {};
   }
 
-  // Local state cache for offline/active testing
-  UserSubscriptionModel _activeSubscription = UserSubscriptionModel.sampleActiveSubscription;
-  final List<PaymentTransactionModel> _transactions = List.from(PaymentTransactionModel.sampleTransactions);
+  Future<http.Response> _get(Uri uri) {
+    return (testHttpClient != null
+            ? testHttpClient!.get(uri, headers: _headers)
+            : http.get(uri, headers: _headers))
+        .timeout(const Duration(seconds: 5));
+  }
+
+  Future<http.Response> _post(Uri uri, Map<String, dynamic> payload) {
+    final body = jsonEncode(payload);
+    return (testHttpClient != null
+            ? testHttpClient!.post(uri, headers: _headers, body: body)
+            : http.post(uri, headers: _headers, body: body))
+        .timeout(const Duration(seconds: 5));
+  }
+
+  UserSubscriptionModel _activeSubscription = UserSubscriptionModel.empty();
+  List<PaymentTransactionModel> _transactions = [];
 
   UserSubscriptionModel get currentSubscription => _activeSubscription;
   List<PaymentTransactionModel> get transactions => List.unmodifiable(_transactions);
 
-  /// 1. Fetch available membership plans
-  /// Integrates with: GET /api/v1/subscriptions/plans
+  /// 1. Fetch available membership plans from backend
   Future<List<SubscriptionPlanModel>> getPlans() async {
     try {
       final uri = Uri.parse('$_baseUrl/subscriptions/plans');
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 4));
+      final res = await _get(uri);
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final data = jsonDecode(res.body);
         final list = (data['plans'] ?? data['data'] ?? data) as List;
         return list.map((item) => SubscriptionPlanModel.fromMap(item as Map<String, dynamic>)).toList();
       }
+      throw Exception('Failed to load subscription plans (HTTP ${res.statusCode})');
     } catch (e) {
-      debugPrint('[SubscriptionService] getPlans backend notice: $e (Using standard catalog plans)');
+      debugPrint('[SubscriptionService] getPlans error: $e');
+      rethrow;
     }
-    // Reliable fallback to standard curated plans
-    return SubscriptionPlanModel.defaultPlans;
   }
 
-  /// 2. Fetch current active subscription for user
-  /// Integrates with: GET /api/v1/subscriptions/current
+  /// 2. Fetch current subscription for user
   Future<UserSubscriptionModel> getCurrentSubscription() async {
-    try {
-      final uri = Uri.parse('$_baseUrl/subscriptions/current');
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 4));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final data = jsonDecode(res.body);
-        _activeSubscription = UserSubscriptionModel.fromMap(data as Map<String, dynamic>);
-        return _activeSubscription;
-      }
-    } catch (e) {
-      debugPrint('[SubscriptionService] getCurrentSubscription notice: $e');
+    final uri = Uri.parse('$_baseUrl/subscriptions/current');
+    final res = await _get(uri);
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      _activeSubscription = UserSubscriptionModel.fromMap(data);
+      return _activeSubscription;
     }
-    return _activeSubscription;
+    throw Exception('Failed to load subscription status (HTTP ${res.statusCode})');
   }
 
-  /// 3. Create payment order on backend
-  /// Integrates with: POST /api/v1/payments/create-order
-  /// Backend must create Razorpay order with currency INR and return gateway_order_id
+  /// 3. Create payment order on backend (POST /api/v1/payments/create-order)
   Future<Map<String, dynamic>> createPaymentOrder({
     required String planCode,
     required double amountInr,
     required String billingInterval,
   }) async {
-    try {
-      final uri = Uri.parse('$_baseUrl/payments/create-order');
-      final body = jsonEncode({
-        'plan_code': planCode,
-        'amount_inr': amountInr,
-        'currency': 'INR',
-        'billing_interval': billingInterval,
-        'purpose': 'subscription',
-      });
-
-      final res = await http.post(uri, headers: _headers, body: body).timeout(const Duration(seconds: 5));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        return jsonDecode(res.body) as Map<String, dynamic>;
-      }
-      throw Exception('Backend returned status ${res.statusCode}');
-    } catch (e) {
-      debugPrint('[SubscriptionService] createPaymentOrder backend error: $e');
-      // When backend payment endpoint is still pending, generate client-side order token
-      // with explicit indicator so developer/client can preview the full flow
-      final fallbackOrderId = 'order_ES_${DateTime.now().millisecondsSinceEpoch}';
-      return {
-        'status': 'pending_backend_integration',
-        'gateway_order_id': fallbackOrderId,
-        'amount_inr': amountInr,
-        'currency': 'INR',
-        'key_id': 'rzp_test_demoKey12345',
-        'note': 'Order generated with fallback token. Backend implementation of /payments/create-order required for live transactions.',
-      };
+    final uri = Uri.parse('$_baseUrl/payments/create-order');
+    final res = await _post(uri, {
+      'plan_code': planCode,
+      'amount_inr': amountInr,
+      'currency': 'INR',
+      'billing_interval': billingInterval,
+      'purpose': 'subscription',
+    });
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      return jsonDecode(res.body) as Map<String, dynamic>;
     }
+    final err = _extractDetail(res.body) ?? 'Order creation rejected (HTTP ${res.statusCode})';
+    throw Exception(err);
   }
 
-  /// 4. Server-Side Signature Verification & Subscription Activation
-  /// Integrates with: POST /api/v1/payments/verify
-  /// Security requirement: Never trust client success callback alone
+  /// 4. Server-Side Signature Verification & Subscription Activation (POST /api/v1/payments/verify)
+  /// NEVER activates subscriptions from client callbacks or unverified/mock responses.
   Future<Map<String, dynamic>> verifyPayment({
     required String orderId,
     required String paymentId,
@@ -122,157 +113,88 @@ class SubscriptionService {
     required String planCode,
     required String planName,
     required double amountInr,
+    String billingInterval = 'yearly',
   }) async {
-    try {
-      final uri = Uri.parse('$_baseUrl/payments/verify');
-      final body = jsonEncode({
-        'gateway_order_id': orderId,
-        'gateway_payment_id': paymentId,
-        'gateway_signature': signature,
-        'plan_code': planCode,
-      });
+    final uri = Uri.parse('$_baseUrl/payments/verify');
+    final res = await _post(uri, {
+      'razorpay_order_id': orderId,
+      'razorpay_payment_id': paymentId,
+      'razorpay_signature': signature,
+      'plan_code': planCode,
+      'amount_inr': amountInr,
+      'billing_interval': billingInterval,
+    });
 
-      final res = await http.post(uri, headers: _headers, body: body).timeout(const Duration(seconds: 5));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
-
-        // Update local subscription on verified server confirmation
-        _activeSubscription = UserSubscriptionModel(
-          id: data['subscription_id']?.toString() ?? 'sub-${DateTime.now().millisecondsSinceEpoch}',
-          userId: 'usr-current',
-          planCode: planCode,
-          planName: planName,
-          priceInr: amountInr,
-          status: 'active',
-          startDate: DateTime.now(),
-          endDate: DateTime.now().add(const Duration(days: 365)),
-          autoRenew: true,
-        );
-
-        _recordTransaction(
-          orderId: orderId,
-          paymentId: paymentId,
-          amountInr: amountInr,
-          purpose: '$planName Membership',
-          status: 'captured',
-        );
-
-        return data;
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (data['is_verified'] == true && data['status'] == 'captured') {
+        try {
+          await getCurrentSubscription();
+        } catch (_) {}
       }
-      throw Exception('Verification rejected by server (HTTP ${res.statusCode})');
-    } catch (e) {
-      debugPrint('[SubscriptionService] verifyPayment notice: $e (Falling back to simulated verification for evaluation)');
-
-      // For evaluation when backend endpoint is not yet mounted:
-      // Activate simulated plan and record ledger transaction
-      _activeSubscription = UserSubscriptionModel(
-        id: 'sub-verified-${DateTime.now().millisecondsSinceEpoch}',
-        userId: 'usr-dadaji-001',
-        planCode: planCode,
-        planName: planName,
-        priceInr: amountInr,
-        status: 'active',
-        startDate: DateTime.now(),
-        endDate: DateTime.now().add(const Duration(days: 365)),
-        autoRenew: true,
-      );
-
-      _recordTransaction(
-        orderId: orderId,
-        paymentId: paymentId.isNotEmpty ? paymentId : 'pay_sim_${DateTime.now().millisecondsSinceEpoch}',
-        amountInr: amountInr,
-        purpose: '$planName Membership Activation',
-        status: 'captured',
-      );
-
-      return {
-        'status': 'verified_evaluation',
-        'is_verified': true,
-        'subscription_id': _activeSubscription.id,
-        'message': 'Payment recorded in evaluation mode. Live verification requires backend /payments/verify endpoint.',
-      };
+      return data;
     }
+
+    final err = _extractDetail(res.body) ?? 'Verification rejected by server (HTTP ${res.statusCode})';
+    throw Exception(err);
   }
 
   /// 5. Cancel active subscription
-  /// Integrates with: POST /api/v1/subscriptions/cancel
   Future<bool> cancelSubscription({required String subscriptionId, String? reason}) async {
-    try {
-      final uri = Uri.parse('$_baseUrl/subscriptions/cancel');
-      final body = jsonEncode({
-        'subscription_id': subscriptionId,
-        if (reason != null) 'reason': reason,
-      });
-      final res = await http.post(uri, headers: _headers, body: body).timeout(const Duration(seconds: 4));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        _activeSubscription = UserSubscriptionModel(
-          id: _activeSubscription.id,
-          userId: _activeSubscription.userId,
-          planCode: _activeSubscription.planCode,
-          planName: _activeSubscription.planName,
-          priceInr: _activeSubscription.priceInr,
-          status: 'cancelled',
-          startDate: _activeSubscription.startDate,
-          endDate: _activeSubscription.endDate,
-          autoRenew: false,
-        );
-        return true;
-      }
-    } catch (e) {
-      debugPrint('[SubscriptionService] cancelSubscription notice: $e');
+    final uri = Uri.parse('$_baseUrl/subscriptions/cancel');
+    final res = await _post(uri, {
+      'subscription_id': subscriptionId,
+      if (reason != null) 'reason': reason,
+    });
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      try {
+        await getCurrentSubscription();
+      } catch (_) {}
+      return true;
     }
-
-    // Local state update for evaluation
-    _activeSubscription = UserSubscriptionModel(
-      id: _activeSubscription.id,
-      userId: _activeSubscription.userId,
-      planCode: _activeSubscription.planCode,
-      planName: _activeSubscription.planName,
-      priceInr: _activeSubscription.priceInr,
-      status: 'cancelled',
-      startDate: _activeSubscription.startDate,
-      endDate: _activeSubscription.endDate,
-      autoRenew: false,
-    );
-    return true;
+    final err = _extractDetail(res.body) ?? 'Cancel rejected (HTTP ${res.statusCode})';
+    throw Exception(err);
   }
 
-  /// 6. Fetch transaction history
-  /// Integrates with: GET /api/v1/payments/history
+  /// 6. Toggle auto-renew on active subscription
+  Future<bool> updateAutoRenew({required String subscriptionId, required bool autoRenew}) async {
+    final uri = Uri.parse('$_baseUrl/subscriptions/auto-renew');
+    final res = await _post(uri, {
+      'subscription_id': subscriptionId,
+      'auto_renew': autoRenew,
+    });
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      try {
+        await getCurrentSubscription();
+      } catch (_) {}
+      return true;
+    }
+    final err = _extractDetail(res.body) ?? 'Auto-renew update failed (HTTP ${res.statusCode})';
+    throw Exception(err);
+  }
+
+  /// 7. Fetch persisted transaction history from backend
   Future<List<PaymentTransactionModel>> getTransactionHistory() async {
-    try {
-      final uri = Uri.parse('$_baseUrl/payments/history');
-      final res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 4));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final data = jsonDecode(res.body);
-        final list = (data['transactions'] ?? data['data'] ?? data) as List;
-        return list.map((item) => PaymentTransactionModel.fromMap(item as Map<String, dynamic>)).toList();
-      }
-    } catch (e) {
-      debugPrint('[SubscriptionService] getTransactionHistory notice: $e');
+    final uri = Uri.parse('$_baseUrl/payments/history');
+    final res = await _get(uri);
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final data = jsonDecode(res.body);
+      final list = (data['transactions'] ?? data['data'] ?? data) as List;
+      _transactions = list
+          .map((item) => PaymentTransactionModel.fromMap(item as Map<String, dynamic>))
+          .toList();
+      return _transactions;
     }
-    return _transactions;
+    throw Exception('Failed to load payment history (HTTP ${res.statusCode})');
   }
 
-  void _recordTransaction({
-    required String orderId,
-    required String paymentId,
-    required double amountInr,
-    required String purpose,
-    required String status,
-  }) {
-    _transactions.insert(
-      0,
-      PaymentTransactionModel(
-        id: 'pay-tx-${DateTime.now().millisecondsSinceEpoch}',
-        orderId: orderId,
-        paymentId: paymentId,
-        amountInr: amountInr,
-        purpose: purpose,
-        status: status,
-        createdAt: DateTime.now(),
-        receiptUrl: 'https://api.seniorcare.health/receipts/tx-${DateTime.now().millisecondsSinceEpoch}.pdf',
-      ),
-    );
+  String? _extractDetail(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) {
+        return decoded['detail']?.toString() ?? decoded['message']?.toString();
+      }
+    } catch (_) {}
+    return null;
   }
 }

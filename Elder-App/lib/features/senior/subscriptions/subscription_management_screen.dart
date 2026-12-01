@@ -29,15 +29,28 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
 
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
-    final sub = await _subscriptionService.getCurrentSubscription();
-    final txs = await _subscriptionService.getTransactionHistory();
+    try {
+      final sub = await _subscriptionService.getCurrentSubscription();
+      final txs = await _subscriptionService.getTransactionHistory();
 
-    if (mounted) {
-      setState(() {
-        _subscription = sub;
-        _transactions = txs;
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _subscription = sub;
+          _transactions = txs;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _subscription = UserSubscriptionModel.empty();
+          _transactions = [];
+          _isLoading = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load subscription details: $e')),
+        );
+      }
     }
   }
 

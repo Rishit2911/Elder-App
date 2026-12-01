@@ -1,549 +1,215 @@
-import os
+"""
+AI Voice Assistant (RAM) – Phase 5
+Provides DB-backed chat endpoint + session-isolated conversation history management
+using `ai_chat_history` and real PostgreSQL senior health/care context.
+"""
+
+from typing import Optional
 import uuid
-import logging
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Dict, List, Optional
-from fastapi import (
-    APIRouter, Depends, File, Form, HTTPException,
-    Query, UploadFile, status, Body
-)
-from fastapi.responses import FileResponse
-from sqlalchemy import select, func
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from app.core.config import settings
-from app.core.permissions import get_current_user, check_senior_rebac_access
+from app.core.permissions import get_current_user_payload
 from app.database.connection import get_db
-from app.models.users import User, SeniorProfile
-from app.models.assistant import AIConversation, AIMessage, AIActionLog
-from app.schemas.assistant import (
-    ChatQueryRequest, AssistantChatResponse, VoiceQueryResponse,
-    TranscriptionResponse, ActionConfirmationRequest, ActionExecutionResult,
-    ConversationSummaryResponse, ConversationDetailResponse, MessageResponse,
-    ActionCardResponse, ClearHistoryRequest
-)
-from app.services.ai_orchestrator import ai_orchestrator
-from app.services.speech_service import speech_service
-from app.services.ai_tools import execute_confirmed_action
+from app.models.communication import AIChatHistory
+from app.services.ai_service import ai_service
 
-logger = logging.getLogger(__name__)
-
-router = APIRouter(prefix="/assistant", tags=["Phase 5 – AI Voice Assistant"])
+router = APIRouter(prefix="/assistant", tags=["AI Voice Assistant"])
 
 
-# ==============================================================================
-# 1. TEXT CHAT INTERACTION
-# ==============================================================================
+class ChatQueryRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    language: str = "hi"
+    session_id: Optional[str] = Field(default=None, max_length=64)
 
-@router.post(
-    "/chat",
-    response_model=AssistantChatResponse,
-    summary="Process conversational query with AI Assistant"
-)
+
+class ClearHistoryRequest(BaseModel):
+    session_id: Optional[str] = Field(default=None, max_length=64)
+
+
+def _resolve_user_uuid(current_user: dict) -> uuid.UUID:
+    raw_id = current_user.get("user_id") or current_user.get("sub")
+    if not raw_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user token")
+    try:
+        return uuid.UUID(str(raw_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user identifier") from exc
+
+
+def _resolve_session_key(raw_session_id: Optional[str], user_uuid: uuid.UUID) -> str:
+    cleaned = (raw_session_id or "").strip()
+    if not cleaned:
+        return str(user_uuid)
+    if len(cleaned) > 64:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="session_id max length is 64")
+    return cleaned
+
+
+async def _ensure_session_ownership(db: AsyncSession, session_key: str, user_uuid: uuid.UUID) -> None:
+    """Prevent a user from reading, appending to, or deleting another user's session_id."""
+    foreign_row = (
+        await db.execute(
+            select(AIChatHistory.id)
+            .where(
+                AIChatHistory.session_id == session_key,
+                AIChatHistory.user_id != user_uuid,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if foreign_row is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: session belongs to another user",
+        )
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/assistant/chat
+# ---------------------------------------------------------------------------
+
+@router.post("/chat")
 async def chat_with_assistant(
     payload: ChatQueryRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    current_user: dict = Depends(get_current_user_payload),
+    db: AsyncSession = Depends(get_db),
 ):
     """
-    Submits a conversational text query to SeniorCare AI.
-    Handles Hindi, English, and Hinglish queries, executes authorized tools,
-    stages actions requiring confirmation, and optionally synthesizes spoken audio.
+    RAM AI Voice Assistant chat endpoint.
+    Grounded in actual user/senior records and persisted in `ai_chat_history`.
     """
-    # Auto-resolve senior_id if not explicitly provided
-    target_senior_id = payload.senior_id
-    if not target_senior_id:
-        if getattr(current_user, "senior_profile", None) and getattr(current_user.senior_profile, "id", None):
-            target_senior_id = current_user.senior_profile.id
-        else:
-            target_senior_id = current_user.id
+    user_uuid = _resolve_user_uuid(current_user)
+    session_key = _resolve_session_key(payload.session_id, user_uuid)
+    await _ensure_session_ownership(db, session_key, user_uuid)
 
-    lang_pref = payload.language_preference if (payload.language_preference and payload.language_preference != "auto") else (payload.language or "auto")
+    senior_context = await ai_service.build_senior_context(db, user_uuid)
+    senior_id = senior_context.get("senior_id")
 
-    conv_id = payload.conversation_id
-    if not conv_id and payload.session_id:
-        try:
-            conv_id = uuid.UUID(payload.session_id)
-        except Exception:
-            pass
-
-    response = await ai_orchestrator.process_chat_query(
-        db=db,
-        user=current_user,
-        senior_id=target_senior_id,
-        message_text=payload.message,
-        conversation_id=conv_id,
-        language_preference=lang_pref,
-        include_audio=payload.include_audio or False
+    reply, detected_intent, action_triggered = await ai_service.generate_response(
+        query=payload.message,
+        senior_context=senior_context,
+        language=payload.language,
     )
 
-    # If audio synthesis is requested, generate speech URL
-    if payload.include_audio and response.response_text:
-        audio_url = await speech_service.synthesize_speech(
-            text=response.response_text,
-            voice=settings.TTS_VOICE
+    db.add(
+        AIChatHistory(
+            user_id=user_uuid,
+            senior_id=senior_id,
+            session_id=session_key,
+            role="user",
+            assistant_name="RAM",
+            message_text=payload.message.strip(),
+            intent_detected=detected_intent,
+            is_private=True,
         )
-        response.audio_url = audio_url
-
-    # Populate legacy compatibility aliases
-    response.reply_text = response.response_text
-    response.audio_tts_url = response.audio_url or "https://api.seniorcare.health/audio/tts/response-cache.mp3"
-    if response.detected_intent in ("check_medicines", "medicine_schedule_query"):
-        response.detected_intent = "medicine_schedule_query"
-
-    return response
-
-
-# ==============================================================================
-# 2. VOICE INTERACTION & TRANSCRIPTION
-# ==============================================================================
-
-@router.post(
-    "/voice/interact",
-    response_model=VoiceQueryResponse,
-    summary="Bilingual speech-in, speech-out conversational turn"
-)
-async def voice_assistant_interact(
-    senior_id: uuid.UUID = Form(..., description="Target Senior Citizen Profile ID"),
-    audio_file: UploadFile = File(..., description="Audio recording of senior's speech (WAV/MP3/M4A)"),
-    conversation_id: Optional[uuid.UUID] = Form(None, description="Existing conversation session ID"),
-    language_preference: Optional[str] = Form("auto", description="'auto', 'hi', 'en', or 'hinglish'"),
-    synthesize_response_audio: Optional[bool] = Form(True, description="Whether to generate audio reply"),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    End-to-end voice interaction pipeline for elder care:
-    1. Transcribes incoming speech (Hindi / English / Hinglish).
-    2. Runs AI Assistant with safety and tool execution.
-    3. Synthesizes warm, clear spoken audio response.
-    """
-    file_bytes = await audio_file.read()
-    speech_service.validate_audio_file(audio_file.filename, len(file_bytes))
-
-    # Transcribe speech
-    stt_res = await speech_service.transcribe_audio(
-        audio_bytes=file_bytes,
-        filename=audio_file.filename,
-        language=language_preference
     )
-    user_transcript = stt_res.get("transcription", "").strip()
-
-    if not user_transcript:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Speech could not be understood or audio was silent. Please try speaking again."
+    db.add(
+        AIChatHistory(
+            user_id=user_uuid,
+            senior_id=senior_id,
+            session_id=session_key,
+            role="assistant",
+            assistant_name="RAM",
+            message_text=reply,
+            intent_detected=detected_intent,
+            is_private=True,
         )
-
-    # Process query
-    chat_res = await ai_orchestrator.process_chat_query(
-        db=db,
-        user=current_user,
-        senior_id=senior_id,
-        message_text=user_transcript,
-        conversation_id=conversation_id,
-        language_preference=language_preference or "auto",
-        include_audio=False
     )
-
-    audio_url = None
-    if synthesize_response_audio and chat_res.response_text:
-        audio_url = await speech_service.synthesize_speech(
-            text=chat_res.response_text,
-            voice=settings.TTS_VOICE
-        )
-
-    return VoiceQueryResponse(
-        transcription=user_transcript,
-        conversation_id=chat_res.conversation_id,
-        senior_id=chat_res.senior_id,
-        response_text=chat_res.response_text,
-        detected_language=chat_res.detected_language,
-        detected_intent=chat_res.detected_intent,
-        audio_url=audio_url,
-        action_card=chat_res.action_card,
-        latency_ms=chat_res.latency_ms
-    )
-
-
-@router.post(
-    "/voice/transcribe",
-    response_model=TranscriptionResponse,
-    summary="Transcribe spoken audio to text"
-)
-async def transcribe_speech_only(
-    audio_file: UploadFile = File(..., description="Audio recording"),
-    language: Optional[str] = Form("auto"),
-    current_user: User = Depends(get_current_user)
-):
-    """Transcribes an uploaded audio file and returns transcription and detected language."""
-    file_bytes = await audio_file.read()
-    speech_service.validate_audio_file(audio_file.filename, len(file_bytes))
-
-    res = await speech_service.transcribe_audio(
-        audio_bytes=file_bytes,
-        filename=audio_file.filename,
-        language=language
-    )
-    return TranscriptionResponse(
-        transcription=res.get("transcription", ""),
-        detected_language=res.get("detected_language", "hi"),
-        confidence=res.get("confidence", 1.0)
-    )
-
-
-# ==============================================================================
-# 3. ACTION CONFIRMATION & EXECUTION
-# ==============================================================================
-
-@router.post(
-    "/actions/{action_id}/confirm",
-    response_model=ActionExecutionResult,
-    summary="Confirm or dismiss a staged AI action"
-)
-async def confirm_staged_action(
-    action_id: uuid.UUID,
-    payload: ActionConfirmationRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Two-step confirmation endpoint:
-    Executes or cancels an action staged by the AI Assistant using a one-time token.
-    """
-    stmt = select(AIActionLog).where(AIActionLog.id == action_id)
-    action_log = (await db.execute(stmt)).scalars().first()
-
-    if not action_log:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Staged action record not found."
-        )
-
-    # Verify token
-    if action_log.confirmation_token != payload.confirmation_token:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid confirmation token."
-        )
-
-    # Check status
-    if action_log.confirmation_status != "pending":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Action has already been {action_log.confirmation_status}."
-        )
-
-    # Check expiration
-    now = datetime.now(timezone.utc)
-    if action_log.expires_at and action_log.expires_at < now:
-        action_log.confirmation_status = "expired"
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_410_GONE,
-            detail="Confirmation token has expired. Please initiate the request again."
-        )
-
-    # Handle cancellation
-    if payload.decision == "cancel":
-        action_log.confirmation_status = "cancelled"
-        action_log.result_summary = "Action cancelled by user."
-        await db.commit()
-        return ActionExecutionResult(
-            action_id=action_log.id,
-            action_name=action_log.action_name,
-            confirmation_status="cancelled",
-            result_summary="Action was dismissed.",
-            executed_at=now
-        )
-
-    # Handle confirmation execution
-    try:
-        # Check permissions for state change
-        await check_senior_rebac_access(
-            senior_id=action_log.senior_id,
-            module="medicines",
-            required_level="view_only",
-            user=current_user,
-            db=db
-        )
-
-        exec_res = await execute_confirmed_action(
-            db=db,
-            user=current_user,
-            senior_id=action_log.senior_id,
-            action_name=action_log.action_name,
-            parameters=action_log.action_parameters
-        )
-
-        if exec_res.get("success"):
-            action_log.confirmation_status = "executed"
-            action_log.executed_at = now
-            action_log.result_summary = exec_res.get("message")
-        else:
-            action_log.confirmation_status = "failed"
-            action_log.error_message = exec_res.get("error")
-
-        await db.commit()
-        await db.refresh(action_log)
-
-        return ActionExecutionResult(
-            action_id=action_log.id,
-            action_name=action_log.action_name,
-            confirmation_status=action_log.confirmation_status,
-            result_summary=action_log.result_summary,
-            error_message=action_log.error_message,
-            executed_at=action_log.executed_at
-        )
-    except Exception as exc:
-        action_log.confirmation_status = "failed"
-        action_log.error_message = str(exc)
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to execute staged action: {str(exc)}"
-        )
-
-
-# ==============================================================================
-# 4. CONVERSATION SESSIONS MANAGEMENT
-# ==============================================================================
-
-@router.get(
-    "/conversations",
-    response_model=List[ConversationSummaryResponse],
-    summary="List conversational sessions for a senior"
-)
-async def list_conversations(
-    senior_id: uuid.UUID = Query(..., description="Senior Profile ID"),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """Lists past AI conversational sessions for the specified senior."""
-    await check_senior_rebac_access(senior_id, "health_records", "view_only", current_user, db)
-
-    stmt = (
-        select(
-            AIConversation,
-            func.count(AIMessage.id).label("message_count")
-        )
-        .outerjoin(AIMessage, AIMessage.conversation_id == AIConversation.id)
-        .where(AIConversation.senior_id == senior_id)
-        .group_by(AIConversation.id)
-        .order_by(AIConversation.updated_at.desc())
-    )
-    results = (await db.execute(stmt)).all()
-
-    summaries = []
-    for conv, count in results:
-        summaries.append(ConversationSummaryResponse(
-            id=conv.id,
-            senior_id=conv.senior_id,
-            title=conv.title,
-            is_active=conv.is_active,
-            created_at=conv.created_at,
-            updated_at=conv.updated_at,
-            message_count=count
-        ))
-
-    return summaries
-
-
-@router.get(
-    "/conversations/{conversation_id}",
-    response_model=ConversationDetailResponse,
-    summary="Retrieve full turn-by-turn chat history for a session"
-)
-async def get_conversation_history(
-    conversation_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """Fetches full conversational message history for a session."""
-    stmt = (
-        select(AIConversation)
-        .where(AIConversation.id == conversation_id)
-        .options(selectinload(AIConversation.messages))
-    )
-    conv = (await db.execute(stmt)).scalars().first()
-
-    if not conv:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Conversation session not found."
-        )
-
-    await check_senior_rebac_access(conv.senior_id, "health_records", "view_only", current_user, db)
-
-    messages = [
-        MessageResponse(
-            id=m.id,
-            role=m.role,
-            content=m.content,
-            detected_language=m.detected_language,
-            detected_intent=m.detected_intent,
-            audio_url=m.audio_url,
-            latency_ms=m.latency_ms,
-            created_at=m.created_at
-        )
-        for m in sorted(conv.messages, key=lambda x: x.created_at)
-    ]
-
-    return ConversationDetailResponse(
-        id=conv.id,
-        senior_id=conv.senior_id,
-        title=conv.title,
-        is_active=conv.is_active,
-        created_at=conv.created_at,
-        updated_at=conv.updated_at,
-        messages=messages
-    )
-
-
-@router.delete(
-    "/conversations/{conversation_id}",
-    summary="Delete conversation session"
-)
-async def delete_conversation(
-    conversation_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """Deletes an AI conversation session and associated turns."""
-    stmt = select(AIConversation).where(AIConversation.id == conversation_id)
-    conv = (await db.execute(stmt)).scalars().first()
-
-    if not conv:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Conversation session not found."
-        )
-
-    await check_senior_rebac_access(conv.senior_id, "health_records", "view_only", current_user, db)
-
-    await db.delete(conv)
     await db.commit()
 
-    return {"detail": "Conversation session deleted successfully."}
-
-
-# ==============================================================================
-# 4b. FLUTTER HISTORY COMPATIBILITY ENDPOINTS
-# ==============================================================================
-
-@router.get(
-    "/history",
-    summary="Fetch latest conversation history for senior (Flutter compatibility)"
-)
-async def get_chat_history(
-    senior_id: Optional[uuid.UUID] = None,
-    session_id: Optional[str] = None,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """Returns turn-by-turn chat history for the active senior session."""
-    target_senior_id = senior_id
-    if not target_senior_id:
-        if getattr(current_user, "senior_profile", None) and getattr(current_user.senior_profile, "id", None):
-            target_senior_id = current_user.senior_profile.id
-        else:
-            target_senior_id = current_user.id
-
-    await check_senior_rebac_access(target_senior_id, "health_records", "view_only", current_user, db)
-
-    stmt = (
-        select(AIConversation)
-        .where(AIConversation.senior_id == target_senior_id, AIConversation.is_active == True)
-        .order_by(AIConversation.updated_at.desc())
-        .options(selectinload(AIConversation.messages))
-    )
-    conv = (await db.execute(stmt)).scalars().first()
-
-    if not conv:
-        return {
-            "session_id": str(session_id or target_senior_id),
-            "messages": [],
-            "count": 0
-        }
-
-    messages = [
-        {
-            "id": str(m.id),
-            "role": m.role,
-            "text": m.content,
-            "language": m.detected_language,
-            "detected_intent": m.detected_intent,
-            "timestamp": m.created_at.isoformat()
-        }
-        for m in sorted(conv.messages, key=lambda x: x.created_at)
-    ]
     return {
-        "session_id": str(conv.id),
-        "messages": messages,
-        "count": len(messages)
+        "reply_text": reply,
+        "response_text": reply,
+        "detected_intent": detected_intent,
+        "audio_tts_url": None,
+        "action_triggered": action_triggered,
+        "session_id": session_key,
     }
 
 
-@router.delete(
-    "/history",
-    summary="Clear conversation history for senior (Flutter compatibility)"
-)
-async def clear_chat_history(
-    payload: Optional[ClearHistoryRequest] = Body(None),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+# ---------------------------------------------------------------------------
+# GET /api/v1/assistant/history
+# ---------------------------------------------------------------------------
+
+@router.get("/history")
+async def get_chat_history(
+    session_id: Optional[str] = Query(default=None, max_length=64),
+    limit: int = Query(default=50, ge=1, le=200),
+    current_user: dict = Depends(get_current_user_payload),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Archives/clears active conversations so a fresh session is started."""
-    target_senior_id = payload.senior_id if payload else None
-    if not target_senior_id:
-        if getattr(current_user, "senior_profile", None) and getattr(current_user.senior_profile, "id", None):
-            target_senior_id = current_user.senior_profile.id
-        else:
-            target_senior_id = current_user.id
+    """Return persistent conversation history for the authenticated user's session."""
+    user_uuid = _resolve_user_uuid(current_user)
+    session_key = _resolve_session_key(session_id, user_uuid)
+    await _ensure_session_ownership(db, session_key, user_uuid)
 
-    await check_senior_rebac_access(target_senior_id, "health_records", "view_only", current_user, db)
-
-    stmt = select(AIConversation).where(
-        AIConversation.senior_id == target_senior_id,
-        AIConversation.is_active == True
+    rows = list(
+        (
+            await db.execute(
+                select(AIChatHistory)
+                .where(
+                    AIChatHistory.user_id == user_uuid,
+                    AIChatHistory.session_id == session_key,
+                )
+                .order_by(AIChatHistory.created_at.asc())
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
     )
-    convs = (await db.execute(stmt)).scalars().all()
-    for c in convs:
-        c.is_active = False
 
+    messages = [
+        {
+            "id": str(row.id),
+            "role": row.role,
+            "text": row.message_text,
+            "assistant_name": row.assistant_name,
+            "detected_intent": row.intent_detected,
+            "created_at": row.created_at.isoformat(),
+        }
+        for row in rows
+    ]
+
+    return {
+        "session_id": session_key,
+        "messages": messages,
+        "count": len(messages),
+    }
+
+
+# ---------------------------------------------------------------------------
+# DELETE /api/v1/assistant/history
+# ---------------------------------------------------------------------------
+
+@router.delete("/history")
+async def clear_chat_history(
+    req: Optional[ClearHistoryRequest] = Body(default=None),
+    session_id: Optional[str] = Query(default=None, max_length=64),
+    current_user: dict = Depends(get_current_user_payload),
+    db: AsyncSession = Depends(get_db),
+):
+    """Clear persistent conversation history for the authenticated user's session."""
+    user_uuid = _resolve_user_uuid(current_user)
+    requested_session = session_id or (req.session_id if req else None)
+    session_key = _resolve_session_key(requested_session, user_uuid)
+    await _ensure_session_ownership(db, session_key, user_uuid)
+
+    result = await db.execute(
+        delete(AIChatHistory).where(
+            AIChatHistory.user_id == user_uuid,
+            AIChatHistory.session_id == session_key,
+        )
+    )
     await db.commit()
-    return {"success": True, "message": "Conversation history cleared."}
 
-
-# ==============================================================================
-# 5. AUDIO STREAMING & STATIC SERVING
-# ==============================================================================
-
-@router.get(
-    "/audio/{filename}",
-    summary="Serve generated TTS audio files"
-)
-async def serve_tts_audio(filename: str):
-    """Securely streams synthesized assistant speech MP3 files."""
-    audio_path = Path(settings.AI_AUDIO_STORAGE_PATH) / filename
-
-    # Prevent directory traversal attacks
-    if not audio_path.resolve().is_relative_to(Path(settings.AI_AUDIO_STORAGE_PATH).resolve()):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid audio filename."
-        )
-
-    if not audio_path.exists() or not audio_path.is_file():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Audio file not found or expired."
-        )
-
-    return FileResponse(
-        path=str(audio_path),
-        media_type="audio/mpeg",
-        filename=filename
-    )
+    return {
+        "success": True,
+        "message": "Conversation history cleared.",
+        "session_id": session_key,
+        "deleted_count": result.rowcount or 0,
+    }
