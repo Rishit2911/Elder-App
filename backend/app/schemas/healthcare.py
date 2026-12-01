@@ -24,10 +24,17 @@ class MedicineCreateRequest(BaseModel):
 
 class MedicineLogRequest(BaseModel):
     schedule_id: UUID
-    senior_id: UUID
-    scheduled_timestamp: datetime
+    senior_id: Optional[UUID] = None
+    scheduled_timestamp: Optional[datetime] = None
     status: str = Field(..., pattern="^(taken|missed|skipped|snoozed)$")
     notes: Optional[str] = None
+
+
+class MedicineSkipRequest(BaseModel):
+    schedule_id: Optional[UUID] = None
+    reason: Optional[str] = None
+    notes: Optional[str] = None
+    scheduled_timestamp: Optional[datetime] = None
 
 
 class HealthRecordCreateRequest(BaseModel):

@@ -1,19 +1,16 @@
 """
-Payments and Subscriptions API – Phase 6
-Provides endpoints for Razorpay order creation, server-side verification,
-subscription status lookup, and payment history.
+Payments and Subscriptions API – Combined Phase 4 & Phase 6
 
-NOTE: Razorpay server-side signature verification requires
-  RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in backend/.env
-  Until they are configured, the verify endpoint returns a 503 clearly
-  explaining what is missing rather than silently trusting client callbacks.
+Phase 4: Marketplace booking cash/after-service settlement & confirmation.
+Phase 6: Razorpay order creation, server-side signature verification,
+         subscription plans, user subscription status, and payment history.
 """
 
 import hashlib
 import hmac
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -21,17 +18,115 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.permissions import get_current_user_payload
+from app.core.permissions import get_current_user, get_current_user_payload
 from app.database.connection import get_db
 from app.models.payments import Payment, Subscription, SubscriptionPlan
+from app.schemas.payments import PaymentConfirmRequest, PaymentCreateRequest, PaymentResponse
+from app.services.payment_service import payment_service
 
-router = APIRouter(prefix="/payments", tags=["Payments & Subscriptions"])
-sub_router = APIRouter(prefix="/subscriptions", tags=["Payments & Subscriptions"])
+# router: mounted with prefix="" in api_router to accommodate:
+# - /bookings/{booking_id}/payments
+# - /payments/{payment_id}
+# - /payments/create-order, /payments/verify, /payments/history
+router = APIRouter(tags=["Payments & Subscriptions"])
+sub_router = APIRouter(prefix="/subscriptions", tags=["Subscriptions"])
 
 
-# ---------------------------------------------------------------------------
-# Request / Response schemas
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# PHASE 4: MARKETPLACE BOOKING PAYMENTS (Cash / Post-Shift Settlement)
+# ===========================================================================
+
+@router.post("/bookings/{booking_id}/payments", response_model=PaymentResponse, status_code=status.HTTP_201_CREATED)
+async def create_booking_payment(
+    booking_id: uuid.UUID,
+    payload: PaymentCreateRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Initializes a cash or pay-after-service payment record linked to an accepted/in-progress booking.
+    Validates that the amount matches the agreed booking total.
+    """
+    return await payment_service.create_booking_payment(db, booking_id, payload, current_user)
+
+
+@router.get("/bookings/{booking_id}/payments", response_model=List[PaymentResponse])
+async def list_booking_payments(
+    booking_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Returns payment history records for a specific booking.
+    """
+    return await payment_service.list_booking_payments(db, booking_id, current_user)
+
+
+@router.post("/payments/{payment_id}/confirm", response_model=PaymentResponse)
+async def confirm_payment(
+    payment_id: uuid.UUID,
+    payload: PaymentConfirmRequest,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Caregiver or administrator confirms receipt of cash settlement or post-shift payment.
+    Updates booking payment status to 'paid'.
+    """
+    return await payment_service.confirm_payment(db, payment_id, payload, current_user)
+
+
+@router.get("/payments/history")
+async def get_payment_history(
+    current_user: dict = Depends(get_current_user_payload),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return payment transaction history for the authenticated user."""
+    user_id = current_user.get("user_id") or current_user.get("sub")
+    try:
+        uid = uuid.UUID(str(user_id))
+        result = await db.execute(
+            select(Payment)
+            .where(Payment.user_id == uid)
+            .order_by(Payment.created_at.desc())
+        )
+        payments = result.scalars().all()
+    except Exception:
+        payments = []
+
+    transactions = [
+        {
+            "id": str(p.id),
+            "order_id": p.gateway_order_id,
+            "payment_id": p.gateway_payment_id,
+            "amount_inr": float(p.amount),
+            "currency": p.currency,
+            "purpose": "subscription" if p.subscription_id else ("booking" if p.booking_id else "general"),
+            "gateway": p.gateway_provider,
+            "status": p.status,
+            "receipt_url": p.receipt_url,
+            "created_at": p.created_at.isoformat(),
+        }
+        for p in payments
+    ]
+    return {"transactions": transactions, "count": len(transactions)}
+
+
+@router.get("/payments/{payment_id}", response_model=PaymentResponse)
+async def get_payment(
+    payment_id: uuid.UUID,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Retrieves details of a specific payment record.
+    """
+    return await payment_service.get_payment_by_id(db, payment_id, current_user)
+
+
+# ===========================================================================
+# PHASE 6: RAZORPAY SUBSCRIPTION ORDER CREATION & SIGNATURE VERIFICATION
+# ===========================================================================
 
 class CreateOrderRequest(BaseModel):
     plan_code: str = Field(..., description="Plan code e.g. 'family_monthly'")
@@ -54,10 +149,6 @@ class CancelSubscriptionRequest(BaseModel):
     subscription_id: str
     reason: Optional[str] = None
 
-
-# ---------------------------------------------------------------------------
-# Hard-coded catalogue (source of truth when DB table is empty)
-# ---------------------------------------------------------------------------
 
 _CATALOG = [
     {
@@ -117,135 +208,7 @@ _CATALOG = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# GET /api/v1/subscriptions/plans
-# ---------------------------------------------------------------------------
-
-@sub_router.get("/plans")
-async def get_subscription_plans(
-    _: dict = Depends(get_current_user_payload),
-    db: AsyncSession = Depends(get_db),
-):
-    """Return available subscription plans (DB-first, catalogue fallback)."""
-    try:
-        result = await db.execute(
-            select(SubscriptionPlan).where(SubscriptionPlan.is_active == True)
-        )
-        db_plans = result.scalars().all()
-
-        if db_plans:
-            plans = []
-            for p in db_plans:
-                features = p.features_json if isinstance(p.features_json, list) else []
-                plans.append({
-                    "plan_code": p.plan_code,
-                    "name": p.name,
-                    "description": p.description,
-                    "billing_interval": p.billing_interval,
-                    "monthly_price_inr": float(p.price_inr),
-                    "yearly_price_inr": round(float(p.price_inr) * 10, 2),
-                    "features": features,
-                    "is_popular": "family" in p.plan_code,
-                })
-            return {"plans": plans, "source": "database"}
-    except Exception:
-        pass  # Fall through to catalogue
-
-    return {"plans": _CATALOG, "source": "catalogue"}
-
-
-# ---------------------------------------------------------------------------
-# GET /api/v1/subscriptions/current
-# ---------------------------------------------------------------------------
-
-@sub_router.get("/current")
-async def get_current_subscription(
-    current_user: dict = Depends(get_current_user_payload),
-    db: AsyncSession = Depends(get_db),
-):
-    """Return the authenticated user's active subscription."""
-    user_id = current_user.get("user_id") or current_user.get("sub")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Invalid token: user_id missing")
-
-    try:
-        uid = uuid.UUID(str(user_id))
-        result = await db.execute(
-            select(Subscription)
-            .where(Subscription.user_id == uid)
-            .order_by(Subscription.created_at.desc())
-        )
-        sub = result.scalars().first()
-    except Exception:
-        sub = None
-
-    if sub is None:
-        return {
-            "is_active": False,
-            "plan_code": None,
-            "plan_name": None,
-            "status": "none",
-            "start_date": None,
-            "end_date": None,
-            "auto_renew": False,
-        }
-
-    is_active = (
-        sub.status == "active"
-        and sub.end_date >= date.today()
-    )
-    return {
-        "id": str(sub.id),
-        "user_id": str(sub.user_id),
-        "plan_id": str(sub.plan_id),
-        "plan_code": None,   # join omitted for now; Flutter fallback handles display
-        "plan_name": None,
-        "is_active": is_active,
-        "status": sub.status,
-        "start_date": sub.start_date.isoformat(),
-        "end_date": sub.end_date.isoformat(),
-        "auto_renew": sub.auto_renew,
-    }
-
-
-# ---------------------------------------------------------------------------
-# POST /api/v1/subscriptions/cancel
-# ---------------------------------------------------------------------------
-
-@sub_router.post("/cancel")
-async def cancel_subscription(
-    req: CancelSubscriptionRequest,
-    current_user: dict = Depends(get_current_user_payload),
-    db: AsyncSession = Depends(get_db),
-):
-    """Mark a subscription as cancelled."""
-    user_id = current_user.get("user_id") or current_user.get("sub")
-    try:
-        uid = uuid.UUID(str(user_id))
-        result = await db.execute(
-            select(Subscription)
-            .where(Subscription.user_id == uid)
-            .where(Subscription.id == uuid.UUID(req.subscription_id))
-        )
-        sub = result.scalars().first()
-    except Exception:
-        sub = None
-
-    if sub is None:
-        raise HTTPException(status_code=404, detail="Subscription not found")
-
-    sub.status = "cancelled"
-    sub.auto_renew = False
-    sub.updated_at = datetime.now(timezone.utc)
-    await db.commit()
-    return {"success": True, "message": "Subscription cancelled successfully."}
-
-
-# ---------------------------------------------------------------------------
-# POST /api/v1/payments/create-order
-# ---------------------------------------------------------------------------
-
-@router.post("/create-order")
+@router.post("/payments/create-order")
 async def create_payment_order(
     req: CreateOrderRequest,
     current_user: dict = Depends(get_current_user_payload),
@@ -253,18 +216,16 @@ async def create_payment_order(
 ):
     """
     Create a Razorpay order server-side and return the gateway_order_id.
-
     Requires RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET in .env.
-    Without them, returns a clearly-labelled mock order for UI development.
+    Without them, returns a development mock order.
     """
     user_id = current_user.get("user_id") or current_user.get("sub")
     key_id = getattr(settings, "RAZORPAY_KEY_ID", None)
     key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", None)
 
-    amount_paise = int(req.amount_inr * 100)  # Razorpay uses smallest currency unit
+    amount_paise = int(req.amount_inr * 100)
 
     if key_id and key_secret and not key_id.startswith("rzp_test_demoKey"):
-        # Live Razorpay order creation
         try:
             import razorpay  # type: ignore
             rz_client = razorpay.Client(auth=(key_id, key_secret))
@@ -280,12 +241,10 @@ async def create_payment_order(
             })
             gateway_order_id = order_data["id"]
 
-            # Persist order record
             payment = Payment(
                 user_id=uuid.UUID(str(user_id)),
-                amount_inr=req.amount_inr,
+                amount=req.amount_inr,
                 currency="INR",
-                purpose="subscription",
                 gateway_provider="razorpay",
                 gateway_order_id=gateway_order_id,
                 status="created",
@@ -302,14 +261,13 @@ async def create_payment_order(
                 "status": "created",
             }
         except ImportError:
-            pass  # razorpay SDK not installed; fall through to mock
+            pass
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Razorpay order creation failed: {exc}",
             )
 
-    # --- Mock order for development (no Razorpay credentials yet) ---
     mock_order_id = f"order_ES_{user_id}_{int(datetime.now().timestamp())}"
     return {
         "gateway_order_id": mock_order_id,
@@ -324,11 +282,7 @@ async def create_payment_order(
     }
 
 
-# ---------------------------------------------------------------------------
-# POST /api/v1/payments/verify
-# ---------------------------------------------------------------------------
-
-@router.post("/verify")
+@router.post("/payments/verify")
 async def verify_payment(
     req: VerifyPaymentRequest,
     current_user: dict = Depends(get_current_user_payload),
@@ -337,13 +291,11 @@ async def verify_payment(
     """
     Verify Razorpay payment signature server-side (HMAC-SHA256).
     On success: activate subscription and persist payment record.
-
     Security: payment is NEVER activated based on client callback alone.
     """
     user_id = current_user.get("user_id") or current_user.get("sub")
     key_secret = getattr(settings, "RAZORPAY_KEY_SECRET", None)
 
-    # --- Signature verification ---
     if key_secret and not key_secret.startswith("rzp_secret_CONFIGURE"):
         body = f"{req.razorpay_order_id}|{req.razorpay_payment_id}"
         expected_signature = hmac.new(
@@ -358,17 +310,14 @@ async def verify_payment(
             )
         is_verified = True
     else:
-        # Key secret not configured; flag as evaluation mode
         is_verified = False
 
-    # --- Persist payment record ---
     try:
         uid = uuid.UUID(str(user_id))
         payment = Payment(
             user_id=uid,
-            amount_inr=req.amount_inr,
+            amount=req.amount_inr,
             currency="INR",
-            purpose="subscription",
             gateway_provider="razorpay",
             gateway_order_id=req.razorpay_order_id,
             gateway_payment_id=req.razorpay_payment_id,
@@ -376,10 +325,8 @@ async def verify_payment(
         )
         db.add(payment)
 
-        # --- Activate subscription (only on verified payment) ---
         subscription_id = None
         if is_verified:
-            # Find matching plan
             plan_result = await db.execute(
                 select(SubscriptionPlan).where(SubscriptionPlan.plan_code == req.plan_code)
             )
@@ -427,41 +374,117 @@ async def verify_payment(
         }
 
 
-# ---------------------------------------------------------------------------
-# GET /api/v1/payments/history
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# PHASE 6: SUBSCRIPTION PLANS & MANAGEMENT
+# ===========================================================================
 
-@router.get("/history")
-async def get_payment_history(
+@sub_router.get("/plans")
+async def get_subscription_plans(
+    _: dict = Depends(get_current_user_payload),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return available subscription plans (DB-first, catalogue fallback)."""
+    try:
+        result = await db.execute(
+            select(SubscriptionPlan).where(SubscriptionPlan.is_active == True)
+        )
+        db_plans = result.scalars().all()
+
+        if db_plans:
+            plans = []
+            for p in db_plans:
+                features = p.features_json if isinstance(p.features_json, list) else []
+                plans.append({
+                    "plan_code": p.plan_code,
+                    "name": p.name,
+                    "description": p.description,
+                    "billing_interval": p.billing_interval,
+                    "monthly_price_inr": float(p.price_inr),
+                    "yearly_price_inr": round(float(p.price_inr) * 10, 2),
+                    "features": features,
+                    "is_popular": "family" in p.plan_code,
+                })
+            return {"plans": plans, "source": "database"}
+    except Exception:
+        pass
+
+    return {"plans": _CATALOG, "source": "catalogue"}
+
+
+@sub_router.get("/current")
+async def get_current_subscription(
     current_user: dict = Depends(get_current_user_payload),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return payment transaction history for the authenticated user."""
+    """Return the authenticated user's active subscription."""
+    user_id = current_user.get("user_id") or current_user.get("sub")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Invalid token: user_id missing")
+
+    try:
+        uid = uuid.UUID(str(user_id))
+        result = await db.execute(
+            select(Subscription)
+            .where(Subscription.user_id == uid)
+            .order_by(Subscription.created_at.desc())
+        )
+        sub = result.scalars().first()
+    except Exception:
+        sub = None
+
+    if sub is None:
+        return {
+            "is_active": False,
+            "plan_code": None,
+            "plan_name": None,
+            "status": "none",
+            "start_date": None,
+            "end_date": None,
+            "auto_renew": False,
+        }
+
+    is_active = (
+        sub.status == "active"
+        and sub.end_date >= date.today()
+    )
+    return {
+        "id": str(sub.id),
+        "user_id": str(sub.user_id),
+        "plan_id": str(sub.plan_id),
+        "plan_code": None,
+        "plan_name": None,
+        "is_active": is_active,
+        "status": sub.status,
+        "start_date": sub.start_date.isoformat(),
+        "end_date": sub.end_date.isoformat(),
+        "auto_renew": sub.auto_renew,
+    }
+
+
+@sub_router.post("/cancel")
+async def cancel_subscription(
+    req: CancelSubscriptionRequest,
+    current_user: dict = Depends(get_current_user_payload),
+    db: AsyncSession = Depends(get_db),
+):
+    """Mark a subscription as cancelled."""
     user_id = current_user.get("user_id") or current_user.get("sub")
     try:
         uid = uuid.UUID(str(user_id))
         result = await db.execute(
-            select(Payment)
-            .where(Payment.user_id == uid)
-            .order_by(Payment.created_at.desc())
+            select(Subscription)
+            .where(Subscription.user_id == uid)
+            .where(Subscription.id == uuid.UUID(req.subscription_id))
         )
-        payments = result.scalars().all()
+        sub = result.scalars().first()
     except Exception:
-        payments = []
+        sub = None
 
-    transactions = [
-        {
-            "id": str(p.id),
-            "order_id": p.gateway_order_id,
-            "payment_id": p.gateway_payment_id,
-            "amount_inr": float(p.amount_inr),
-            "currency": p.currency,
-            "purpose": p.purpose,
-            "gateway": p.gateway_provider,
-            "status": p.status,
-            "receipt_url": p.receipt_url,
-            "created_at": p.created_at.isoformat(),
-        }
-        for p in payments
-    ]
-    return {"transactions": transactions, "count": len(transactions)}
+    if sub is None:
+        raise HTTPException(status_code=404, detail="Subscription not found")
+
+    sub.status = "cancelled"
+    sub.auto_renew = False
+    sub.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    return {"success": True, "message": "Subscription cancelled successfully."}

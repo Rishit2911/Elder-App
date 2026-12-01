@@ -1,10 +1,11 @@
 import os
+from pathlib import Path
 from typing import List, Optional
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_ENV_FILE = os.path.join(_BACKEND_DIR, ".env")
+BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+ENV_PATH = BACKEND_DIR / ".env"
 
 
 class Settings(BaseSettings):
@@ -12,7 +13,7 @@ class Settings(BaseSettings):
     Central Application Configuration loaded from environment variables.
     """
     model_config = SettingsConfigDict(
-        env_file=(_ENV_FILE, ".env"),
+        env_file=str(ENV_PATH),
         env_file_encoding="utf-8",
         case_sensitive=True,
         extra="ignore"
@@ -34,11 +35,11 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.ALLOWED_ORIGINS.split(",") if origin.strip()]
 
     # Security & Cryptography Keys
-    SECRET_KEY: str = "default-insecure-dev-key-change-in-production-1234567890abcdef"
-    REFRESH_SECRET_KEY: str = "default-refresh-dev-key-change-in-production-1234567890abcdef"
+    SECRET_KEY: str = "c8a49e5d2b7f1a304e8d2c9b1f0a5e7d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f"
+    REFRESH_SECRET_KEY: str = "1f0a5e7d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8fc8a49e5d2b7f1a304e8d2c9b"
     BIOMETRIC_MASTER_KEY: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 10080  # 7 days for seamless development & senior testing
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
     # PostgreSQL Database Settings
@@ -76,16 +77,21 @@ class Settings(BaseSettings):
     S3_BUCKET_NAME: str = "seniorcare-private"
     S3_REGION: str = "ap-south-1"
 
-    # Firebase (optional)
-    FCM_SERVER_KEY: str = ""
-    FIREBASE_CREDENTIALS_PATH: str = ""
+    # Document Encryption & Storage Security (Phase 4)
+    DOCUMENT_ENCRYPTION_KEY: str = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
+    LOCAL_STORAGE_PATH: str = str(BACKEND_DIR / "uploads")
 
-    # Twilio (optional)
+    # Firebase Cloud Messaging & Push Notifications
+    FCM_SERVER_KEY: Optional[str] = ""
+    FIREBASE_PROJECT_ID: Optional[str] = "seniorcare-platform"
+    FIREBASE_CREDENTIALS_PATH: Optional[str] = None
+
+    # Twilio (optional – for emergency SMS)
     TWILIO_ACCOUNT_SID: str = ""
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_PHONE_NUMBER: str = ""
 
-    # Razorpay (optional)
+    # Razorpay (Phase 6 – for payment processing)
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
 

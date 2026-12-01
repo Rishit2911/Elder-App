@@ -32,3 +32,12 @@ database/*.backup
 database/*_dump.sql
 
 
+# Local Database Backups
+*.sql
+elder-app-backup.sql
+
+# Uploaded User Files (Keep empty dir via .gitkeep)
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+

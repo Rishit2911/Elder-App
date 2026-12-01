@@ -23,6 +23,7 @@ services:
         condition: service_started
     volumes:
       - ./app:/app/app
+      - ./uploads:/app/uploads
 
   # Background Asynchronous Task Worker
   celery_worker:
@@ -31,7 +32,7 @@ services:
       dockerfile: Dockerfile
     container_name: seniorcare_celery_worker
     restart: unless-stopped
-    command: celery -A app.workers.celery_app.celery worker --loglevel=info
+    command: celery -A app.workers.celery_app.celery worker -Q critical,notifications,schedules,default --loglevel=info
     env_file:
       - .env.example
     environment:
@@ -41,6 +42,30 @@ services:
     depends_on:
       - postgres
       - redis
+    volumes:
+      - ./app:/app/app
+      - ./uploads:/app/uploads
+
+  # Celery Beat Periodic Scheduler (Runs 60-second medicine reminder cron)
+  celery_beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: seniorcare_celery_beat
+    restart: unless-stopped
+    command: celery -A app.workers.celery_app.celery beat --loglevel=info
+    env_file:
+      - .env.example
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://seniorcare_admin:seniorcare_secure_pass@postgres:5432/seniorcare_db
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+    depends_on:
+      - postgres
+      - redis
+    volumes:
+      - ./app:/app/app
+      - ./uploads:/app/uploads
 
   # PostgreSQL 16 Relational Database
   postgres:
@@ -74,4 +99,3 @@ services:
 volumes:
   postgres_data:
   redis_data:
-

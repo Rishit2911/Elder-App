@@ -37,16 +37,25 @@ class Payment(Base, UUIDMixin):
     __tablename__ = "payments"
 
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), index=True, nullable=False)
-    amount_inr: Mapped[float] = mapped_column(DECIMAL(10, 2), nullable=False)
+    booking_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("bookings.id", ondelete="SET NULL"), nullable=True)
+    subscription_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("subscriptions.id", ondelete="SET NULL"), nullable=True)
+    appointment_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("doctor_appointments.id", ondelete="SET NULL"), nullable=True)
+    amount: Mapped[float] = mapped_column(DECIMAL(10, 2), nullable=False)
     currency: Mapped[str] = mapped_column(String(10), default="INR", nullable=False)
-    purpose: Mapped[str] = mapped_column(String(50), nullable=False)
-    reference_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     gateway_provider: Mapped[str] = mapped_column(String(30), nullable=False)
     gateway_order_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     gateway_payment_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="created", index=True, nullable=False)
     receipt_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    @property
+    def amount_inr(self) -> float:
+        return float(self.amount)
+
+    @amount_inr.setter
+    def amount_inr(self, val: float):
+        self.amount = val
 
 
 class Review(Base, UUIDMixin):

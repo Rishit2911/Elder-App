@@ -58,7 +58,7 @@ def test_dashboard_summary(client: TestClient):
     })
     assert login_res.status_code == 200
     token = login_res.json()["data"]["access_token"]
-    senior_id = str(uuid.uuid4())
+    senior_id = "me"
 
     response = client.get(
         f"/api/v1/healthcare/seniors/{senior_id}/dashboard-summary",
