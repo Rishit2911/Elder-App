@@ -47,7 +47,7 @@ class AuthApiService {
     if (testHttpClient != null) {
       return testHttpClient!.post(uri, headers: hdrs, body: body);
     }
-    return http.post(uri, headers: hdrs, body: body);
+    return http.post(uri, headers: hdrs, body: body).timeout(const Duration(seconds: 6));
   }
 
   /// Platform value constrained to backend devices.platform ('android', 'ios', 'web').

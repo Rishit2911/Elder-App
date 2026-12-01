@@ -58,7 +58,7 @@ class FaceRecognitionService:
                 self.recognizer = None
 
         # SFace Deep CNN Cosine Similarity Threshold:
-        # Benchmark: Same person across lighting/angles = 0.88 - 0.97. Different people < 0.40.
+        # Benchmark: Same person across lighting/angles = 0.88 - 0.97. Different people < 0.75.
         self.match_threshold = 0.75
         self.blur_threshold = 12.0  # Minimum Laplacian variance for sharpness
 

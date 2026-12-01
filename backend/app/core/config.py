@@ -95,5 +95,25 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
 
+    # Phase 5: AI Assistant, Voice & Speech Configuration
+    AI_PROVIDER: str = "openai"
+    AI_API_KEY: Optional[str] = None
+    OPENAI_API_KEY: Optional[str] = None
+    AI_MODEL_NAME: str = "gpt-4o-mini"
+    AI_MAX_TOKENS: int = 400
+    AI_TEMPERATURE: float = 0.3
+    STT_PROVIDER: str = "openai"
+    STT_MODEL_NAME: str = "whisper-1"
+    TTS_PROVIDER: str = "openai"
+    TTS_VOICE: str = "shimmer"
+    TTS_MODEL_NAME: str = "tts-1"
+    AI_AUDIO_STORAGE_PATH: str = str(BACKEND_DIR / "uploads" / "audio")
+    AI_CONFIRMATION_TIMEOUT_MINUTES: int = 10
+
+    # Phase 6: Subscriptions & Razorpay Payment Gateway
+    RAZORPAY_KEY_ID: str = ""
+    RAZORPAY_KEY_SECRET: str = ""
+
+
 
 settings = Settings()

@@ -4,10 +4,6 @@
 <dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Elderly Seva uses your microphone for voice assistance with RAM AI.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Elderly Seva uses speech recognition to convert your speech to text for RAM AI assistant.</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -53,11 +49,14 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
-	<!-- Camera, Microphone, Photo Library & FaceID Permissions -->
+
+	<!-- Camera, Microphone, Speech, Photo Library, FaceID & Location Permissions -->
 	<key>NSCameraUsageDescription</key>
 	<string>Elder Seva requires camera access for senior biometric face login and identity verification.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Elder Seva requires microphone access for emergency voice calls and AI assistant.</string>
+	<string>Elderly Seva uses your microphone for emergency voice calls and voice assistance with RAM AI.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Elderly Seva uses speech recognition to convert your speech to text for RAM AI assistant.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Elder Seva requires photo library access to upload medical records and prescription documents.</string>
 	<key>NSFaceIDUsageDescription</key>

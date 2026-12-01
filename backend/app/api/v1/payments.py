@@ -100,6 +100,7 @@ async def get_payment_history(
             "order_id": p.gateway_order_id,
             "payment_id": p.gateway_payment_id,
             "amount_inr": float(p.amount),
+            "amount": float(p.amount),
             "currency": p.currency,
             "purpose": "subscription" if p.subscription_id else ("booking" if p.booking_id else "general"),
             "gateway": p.gateway_provider,

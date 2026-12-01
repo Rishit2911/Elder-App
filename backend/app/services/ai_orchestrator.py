@@ -1,0 +1,387 @@
+import time
+import logging
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.permissions import check_senior_rebac_access
+from app.models.users import User, SeniorProfile
+from app.models.assistant import AIConversation, AIMessage, AIActionLog
+from app.schemas.assistant import (
+    AssistantChatResponse, ActionCardResponse, MessageResponse
+)
+from app.services.ai_provider import get_ai_provider, detect_language, detect_intent
+from app.services.ai_tools import (
+    AI_TOOL_DEFINITIONS,
+    execute_get_today_medicines,
+    execute_get_recent_vitals,
+    execute_get_health_document_summary,
+    execute_get_upcoming_bookings,
+    execute_get_doctor_contact,
+    execute_get_family_contacts,
+    execute_trigger_emergency_sos,
+    stage_action_confirmation
+)
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = """You are SeniorCare AI (वरिष्ठ सेवा सहायक), a warm, empathetic, and respectful voice and chat companion designed for elderly citizens in India.
+Your mission is to help seniors stay healthy, independent, and connected with family, doctors, and caregivers.
+
+Key Guidelines:
+1. Tone: Warm, caring, patient, respectful (use 'आप', 'नमस्ते', 'ji' in Hindi/Hinglish).
+2. Language: Detect and reply in the user's preferred language (Hindi in Devanagari, English, or conversational Hinglish).
+3. Simplicity: Keep sentences short and clear. Avoid complex medical jargon.
+4. Tool Usage: Always use available tools to query current medicine schedules, vitals, appointments, and contacts.
+5. Safety: For emergencies (chest pain, breathlessness, falls), trigger emergency SOS immediately.
+"""
+
+
+class AIOrchestrator:
+    """
+    Central AI Assistant Orchestrator for SeniorCare.
+    Manages conversational memory, security context, tool execution,
+    and action staging.
+    """
+
+    async def get_or_create_conversation(
+        self,
+        db: AsyncSession,
+        senior_id: uuid.UUID,
+        user_id: uuid.UUID,
+        conversation_id: Optional[uuid.UUID] = None
+    ) -> AIConversation:
+        """Retrieves existing active conversation or creates a new one."""
+        if conversation_id:
+            stmt = select(AIConversation).where(
+                AIConversation.id == conversation_id,
+                AIConversation.senior_id == senior_id
+            )
+            conv = (await db.execute(stmt)).scalars().first()
+            if conv:
+                return conv
+
+        # Create new conversation
+        conv = AIConversation(
+            id=uuid.uuid4(),
+            senior_id=senior_id,
+            user_id=user_id,
+            title="Assistance Session",
+            is_active=True
+        )
+        db.add(conv)
+        await db.commit()
+        await db.refresh(conv)
+        return conv
+
+    async def process_chat_query(
+        self,
+        db: AsyncSession,
+        user: User,
+        senior_id: uuid.UUID,
+        message_text: str,
+        conversation_id: Optional[uuid.UUID] = None,
+        language_preference: str = "auto",
+        include_audio: bool = False
+    ) -> AssistantChatResponse:
+        start_time = time.time()
+
+        # 1. Verify ReBAC permissions: User must have access to senior
+        await check_senior_rebac_access(senior_id, "health_records", "view_only", user, db)
+
+        # 2. Get or create conversational session
+        conversation = await self.get_or_create_conversation(
+            db=db,
+            senior_id=senior_id,
+            user_id=user.id,
+            conversation_id=conversation_id
+        )
+
+        detected_lang = detect_language(message_text) if language_preference == "auto" else language_preference
+        detected_int = detect_intent(message_text)
+
+        # Save user message to database
+        user_msg = AIMessage(
+            id=uuid.uuid4(),
+            conversation_id=conversation.id,
+            role="user",
+            content=message_text,
+            detected_language=detected_lang,
+            detected_intent=detected_int
+        )
+        db.add(user_msg)
+        await db.commit()
+        await db.refresh(user_msg)
+
+        # 3. Emergency Interceptor Fast-Path:
+        # If acute distress is detected, trigger SOS immediately without waiting for LLM or confirmation
+        if detected_int == "emergency_distress":
+            sos_result = await execute_trigger_emergency_sos(
+                db=db,
+                user=user,
+                senior_id=senior_id,
+                reason=message_text
+            )
+
+            if detected_lang == "hi":
+                assistant_text = "आपातकालीन सहायता तुरंत सक्रिय कर दी गई है! आपके परिवार और संपर्कों को सूचना भेज दी गई है। शांत रहें, सहायता आ रही है।"
+            elif detected_lang == "hinglish":
+                assistant_text = "Emergency SOS turant activate kar diya gaya hai! Aapke family contacts ko alert chala gaya hai. Kripya shant rahein, madad pahunch rahi hai."
+            else:
+                assistant_text = "Emergency SOS has been triggered immediately! Your family and emergency contacts have been alerted. Please stay calm, help is on the way."
+
+            elapsed_ms = int((time.time() - start_time) * 1000)
+
+            asst_msg = AIMessage(
+                id=uuid.uuid4(),
+                conversation_id=conversation.id,
+                role="assistant",
+                content=assistant_text,
+                detected_language=detected_lang,
+                detected_intent=detected_int,
+                tool_calls_json={"tool": "trigger_emergency_sos", "result": sos_result},
+                latency_ms=elapsed_ms
+            )
+            db.add(asst_msg)
+            await db.commit()
+            await db.refresh(asst_msg)
+
+            return AssistantChatResponse(
+                conversation_id=conversation.id,
+                senior_id=senior_id,
+                response_text=assistant_text,
+                reply_text=assistant_text,
+                session_id=str(conversation.id),
+                detected_language=detected_lang,
+                detected_intent=detected_int,
+                latency_ms=elapsed_ms
+            )
+
+        # 4. Fetch conversational context (last 6 messages)
+        history_stmt = (
+            select(AIMessage)
+            .where(AIMessage.conversation_id == conversation.id, AIMessage.id != user_msg.id)
+            .order_by(AIMessage.created_at.desc())
+            .limit(6)
+        )
+        recent_messages = []
+        try:
+            exec_res = await db.execute(history_stmt)
+            scalars_res = exec_res.scalars() if hasattr(exec_res, "scalars") else None
+            if scalars_res and hasattr(scalars_res, "all"):
+                all_msgs = scalars_res.all()
+                if isinstance(all_msgs, list):
+                    recent_messages = list(reversed(all_msgs))
+        except Exception:
+            recent_messages = []
+
+        llm_messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        for m in recent_messages:
+            llm_messages.append({"role": m.role, "content": m.content})
+        llm_messages.append({"role": "user", "content": message_text})
+
+        # 5. Call LLM Provider
+        provider = get_ai_provider()
+        llm_res = await provider.generate_response(
+            messages=llm_messages,
+            tools=AI_TOOL_DEFINITIONS,
+            temperature=0.3
+        )
+
+        tool_calls = llm_res.get("tool_calls", [])
+        assistant_text = llm_res.get("content", "")
+        action_card: Optional[ActionCardResponse] = None
+
+        # 6. Execute Tools
+        if tool_calls:
+            tc = tool_calls[0]
+            name = tc.get("name")
+            args = tc.get("arguments", {})
+
+            if name == "get_today_medicines":
+                res = await execute_get_today_medicines(db, user, senior_id)
+                schedules = res.get("schedules", [])
+                if not schedules:
+                    if detected_lang == "hi":
+                        assistant_text = "आज के लिए कोई निर्धारित दवाइयाँ दर्ज नहीं हैं।"
+                    elif detected_lang == "hinglish":
+                        assistant_text = "Aaj ke liye koi scheduled dawai registered nahi hai."
+                    else:
+                        assistant_text = "There are no scheduled medicines registered for today."
+                else:
+                    lines = [f"{s['medicine_name']} ({s['dosage_strength']}) - {s['time_of_day']} ({s['status']})" for s in schedules]
+                    if detected_lang == "hi":
+                        assistant_text = f"आपकी आज की दवाइयाँ:\n" + "\n".join(lines)
+                    elif detected_lang == "hinglish":
+                        assistant_text = f"Aapki aaj ki dawaiyo ka schedule:\n" + "\n".join(lines)
+                    else:
+                        assistant_text = f"Here is your medicine schedule for today:\n" + "\n".join(lines)
+
+            elif name == "get_recent_vitals":
+                res = await execute_get_recent_vitals(db, user, senior_id)
+                latest = res.get("latest")
+                if not latest:
+                    if detected_lang == "hi":
+                        assistant_text = "कोई हालिया वाइटल्स (रक्तचाप, शुगर) रिकॉर्ड नहीं मिले।"
+                    elif detected_lang == "hinglish":
+                        assistant_text = "Koi recent vitals ya health records nahi mile."
+                    else:
+                        assistant_text = "No recent vital records were found."
+                else:
+                    bp_str = latest.get("bp") or "N/A"
+                    sugar_str = latest.get("blood_glucose") or "N/A"
+                    pulse_str = latest.get("heart_rate") or "N/A"
+                    if detected_lang == "hi":
+                        assistant_text = f"नवीनतम स्वास्थ्य संकेत: रक्तचाप: {bp_str}, शुगर: {sugar_str}, पल्स: {pulse_str}।"
+                    elif detected_lang == "hinglish":
+                        assistant_text = f"Aapke latest vitals: BP: {bp_str}, Sugar: {sugar_str}, Pulse: {pulse_str}."
+                    else:
+                        assistant_text = f"Your latest vital signs: BP: {bp_str}, Blood Sugar: {sugar_str}, Heart Rate: {pulse_str}."
+
+            elif name == "get_health_document_summary":
+                res = await execute_get_health_document_summary(db, user, senior_id)
+                docs = res.get("documents", [])
+                if not docs:
+                    assistant_text = "No recent health documents or prescriptions found."
+                else:
+                    summaries = [f"• {d['title']} ({d['record_type']}): {d['diagnosis'] or 'General'}" for d in docs]
+                    assistant_text = "Recent health documents:\n" + "\n".join(summaries)
+
+            elif name == "get_upcoming_bookings":
+                res = await execute_get_upcoming_bookings(db, user, senior_id)
+                bookings = res.get("bookings", [])
+                if not bookings:
+                    if detected_lang == "hi":
+                        assistant_text = "आपकी कोई आगामी केयरगिवर बुकिंग निर्धारित नहीं है।"
+                    elif detected_lang == "hinglish":
+                        assistant_text = "Aapki koi upcoming caregiver booking nahi hai."
+                    else:
+                        assistant_text = "You do not have any upcoming caregiver bookings scheduled."
+                else:
+                    b_lines = [f"• {b['service_name']} with {b['caregiver_name']} on {b['service_date']} ({b['start_time']} - {b['end_time']})" for b in bookings]
+                    assistant_text = "Upcoming Caregiver Bookings:\n" + "\n".join(b_lines)
+
+            elif name == "get_doctor_contact":
+                res = await execute_get_doctor_contact(db, user, senior_id)
+                docs = res.get("doctors", [])
+                if not docs:
+                    assistant_text = "No clinic or doctor directory contacts available."
+                else:
+                    doc_lines = [f"• {d['doctor_name']} ({d['specialization']}) - Phone: {d['contact_phone']}, {d['clinic_city']}" for d in docs]
+                    assistant_text = "Available Doctors & Clinics:\n" + "\n".join(doc_lines)
+
+            elif name == "get_family_contacts":
+                res = await execute_get_family_contacts(db, user, senior_id)
+                contacts = res.get("contacts", [])
+                if not contacts:
+                    assistant_text = "No emergency or family contacts registered."
+                else:
+                    c_lines = [f"• {c['name']} ({c['relationship']}): {c['phone_number']}" for c in contacts]
+                    assistant_text = "Family & Emergency Contacts:\n" + "\n".join(c_lines)
+
+            elif name == "log_medicine_taken":
+                # State-changing tool: Stage for confirmation
+                med_name = args.get("medicine_name", "Scheduled Medicine")
+                notes = args.get("notes", "Recorded via Assistant")
+
+                if detected_lang == "hi":
+                    title = "दवा सेवन की पुष्टि"
+                    desc = f"क्या आपने '{med_name}' दवा ले ली है?"
+                    confirm_lbl = "हाँ, ले ली"
+                    cancel_lbl = "रद्द करें"
+                    assistant_text = f"कृपया पुष्टि करें कि आपने '{med_name}' दवा ले ली है।"
+                elif detected_lang == "hinglish":
+                    title = "Dose Intake Confirmation"
+                    desc = f"Kya aapne '{med_name}' le li hai?"
+                    confirm_lbl = "Haan, Le Li"
+                    cancel_lbl = "Cancel"
+                    assistant_text = f"Kripya confirm karein ki aapne '{med_name}' dawai le li hai."
+                else:
+                    title = "Dose Intake Confirmation"
+                    desc = f"Confirm that you have taken '{med_name}'."
+                    confirm_lbl = "Confirm Taken"
+                    cancel_lbl = "Cancel"
+                    assistant_text = f"Please confirm if you have taken '{med_name}'."
+
+                staging = await stage_action_confirmation(
+                    action_name="log_medicine_taken",
+                    action_parameters={"medicine_name": med_name, "notes": notes},
+                    senior_id=senior_id,
+                    user_id=user.id,
+                    title=title,
+                    description=desc
+                )
+
+                action_log = AIActionLog(
+                    conversation_id=conversation.id,
+                    message_id=user_msg.id,
+                    senior_id=senior_id,
+                    initiating_user_id=user.id,
+                    action_name="log_medicine_taken",
+                    action_parameters=staging["action_parameters"],
+                    confirmation_required=True,
+                    confirmation_status="pending",
+                    confirmation_token=staging["confirmation_token"],
+                    expires_at=staging["expires_at"]
+                )
+                db.add(action_log)
+                await db.commit()
+                await db.refresh(action_log)
+
+                action_card = ActionCardResponse(
+                    action_id=action_log.id,
+                    action_name="log_medicine_taken",
+                    action_parameters=staging["action_parameters"],
+                    confirmation_required=True,
+                    confirmation_token=staging["confirmation_token"],
+                    confirmation_status="pending",
+                    title=title,
+                    description=desc,
+                    confirm_label=confirm_lbl,
+                    cancel_label=cancel_lbl,
+                    expires_at=staging["expires_at"]
+                )
+
+            elif name == "trigger_emergency_sos":
+                sos_res = await execute_trigger_emergency_sos(
+                    db=db,
+                    user=user,
+                    senior_id=senior_id,
+                    reason=args.get("reason", message_text)
+                )
+                assistant_text = "Emergency SOS has been triggered immediately! Alerting family."
+
+        # Save assistant message
+        elapsed_ms = int((time.time() - start_time) * 1000)
+        asst_msg = AIMessage(
+            id=uuid.uuid4(),
+            conversation_id=conversation.id,
+            role="assistant",
+            content=assistant_text,
+            detected_language=detected_lang,
+            detected_intent=detected_int,
+            tool_calls_json={"tool_calls": tool_calls} if tool_calls else None,
+            latency_ms=elapsed_ms
+        )
+        db.add(asst_msg)
+        await db.commit()
+        await db.refresh(asst_msg)
+
+        return AssistantChatResponse(
+            conversation_id=conversation.id,
+            senior_id=senior_id,
+            response_text=assistant_text,
+            reply_text=assistant_text,
+            session_id=str(conversation.id),
+            detected_language=detected_lang,
+            detected_intent=detected_int,
+            action_card=action_card,
+            action_triggered=action_card.action_name if action_card else None,
+            latency_ms=elapsed_ms
+        )
+
+
+ai_orchestrator = AIOrchestrator()
