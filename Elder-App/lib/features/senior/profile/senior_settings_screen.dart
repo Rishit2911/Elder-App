@@ -1,12 +1,9 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
+import '../../../core/utils/auth_navigation_helper.dart';
 import '../../../core/widgets/circular_sos_button.dart';
 import '../../../data/models/user_model.dart';
-import '../../../data/services/auth_api_service.dart';
-import '../../auth/login_screen.dart';
-import '../../caregiver/caregiver_dashboard_screen.dart';
-import '../../family/family_dashboard_screen.dart';
 import '../subscriptions/subscription_management_screen.dart';
 
 class SeniorSettingsScreen extends StatefulWidget {
@@ -112,81 +109,87 @@ class _SeniorSettingsScreenState extends State<SeniorSettingsScreen> {
 
                 const SizedBox(height: 22),
 
-                // SWITCH PERSONA QUICK ACCESS
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: AppColors.primaryLight,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: AppColors.primaryBlue.withAlpha(50)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Row(
-                        children: [
-                          Icon(Icons.swap_horiz_rounded, color: AppColors.primaryBlue),
-                          SizedBox(width: 8),
-                          Text(
-                            'Switch Application Role',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                              color: AppColors.navy,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Switch between the three persona interfaces for client evaluation.',
-                        style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.familyRole,
-                                foregroundColor: Colors.white,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                // SWITCH PERSONA QUICK ACCESS (Authorized Demo / Admin Only)
+                if (canSwitchPersona()) ...[
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryLight,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: AppColors.primaryBlue.withAlpha(50)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.swap_horiz_rounded, color: AppColors.primaryBlue),
+                            SizedBox(width: 8),
+                            Text(
+                              'Switch Application Role',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.navy,
                               ),
-                              onPressed: () {
-                                Navigator.pushReplacement(
-                                  context,
-                                  MaterialPageRoute(builder: (_) => const FamilyDashboardScreen()),
-                                );
-                              },
-                              icon: const Icon(Icons.family_restroom_rounded, size: 16),
-                              label: const Text('Family View', style: TextStyle(fontSize: 12)),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.caregiverRole,
-                                foregroundColor: Colors.white,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Switch between the three persona interfaces for client evaluation.',
+                          style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.familyRole,
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                ),
+                                onPressed: () {
+                                  navigateToProtectedDashboard(
+                                    context,
+                                    targetRole: UserRole.family,
+                                    replace: true,
+                                    isPersonaSwitch: true,
+                                  );
+                                },
+                                icon: const Icon(Icons.family_restroom_rounded, size: 16),
+                                label: const Text('Family View', style: TextStyle(fontSize: 12)),
                               ),
-                              onPressed: () {
-                                Navigator.pushReplacement(
-                                  context,
-                                  MaterialPageRoute(builder: (_) => const CaregiverDashboardScreen()),
-                                );
-                              },
-                              icon: const Icon(Icons.volunteer_activism_rounded, size: 16),
-                              label: const Text('Caregiver View', style: TextStyle(fontSize: 12)),
                             ),
-                          ),
-                        ],
-                      ),
-                    ],
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.caregiverRole,
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                ),
+                                onPressed: () {
+                                  navigateToProtectedDashboard(
+                                    context,
+                                    targetRole: UserRole.caregiver,
+                                    replace: true,
+                                    isPersonaSwitch: true,
+                                  );
+                                },
+                                icon: const Icon(Icons.volunteer_activism_rounded, size: 16),
+                                label: const Text('Caregiver View', style: TextStyle(fontSize: 12)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
-                ),
 
-                const SizedBox(height: 22),
+                  const SizedBox(height: 22),
+                ],
 
                 // Accessibility Settings
                 const Text(
@@ -282,15 +285,7 @@ class _SeniorSettingsScreenState extends State<SeniorSettingsScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                     ),
-                    onPressed: () async {
-                      await AuthApiService().clearSession();
-                      if (!context.mounted) return;
-                      Navigator.pushAndRemoveUntil(
-                        context,
-                        MaterialPageRoute(builder: (_) => const LoginScreen(initialRole: UserRole.senior)),
-                        (route) => false,
-                      );
-                    },
+                    onPressed: () => performSignOut(context, initialRole: UserRole.senior),
                     icon: const Icon(Icons.logout_rounded),
                     label: const Text('Sign Out', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
                   ),

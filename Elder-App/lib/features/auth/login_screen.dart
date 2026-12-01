@@ -1,16 +1,13 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../core/utils/auth_navigation_helper.dart';
 import '../../core/widgets/custom_button.dart';
 import '../../core/widgets/custom_text_field.dart';
 import '../../core/widgets/role_badge.dart';
 import '../../data/models/user_model.dart';
 import '../../data/services/auth_api_service.dart';
 import '../../data/services/native_biometric_service.dart';
-import '../caregiver/caregiver_dashboard_screen.dart';
-import '../family/family_dashboard_screen.dart';
-import '../senior/senior_dashboard_screen.dart';
-import '../admin/admin_dashboard_screen.dart';
 import 'face_biometric_screen.dart';
 import 'forgot_password_dialog.dart';
 import 'registration_screen.dart';
@@ -49,6 +46,11 @@ class _LoginScreenState extends State<LoginScreen> {
     _checkSavedSessionAndDefaults();
   }
 
+  String _savedUserIdentifier(UserModel user) {
+    if (user.phoneNumber.isNotEmpty) return user.phoneNumber;
+    return user.email;
+  }
+
   Future<void> _checkSavedSessionAndDefaults() async {
     final hasSession = await _apiService.restoreSession();
     if (hasSession && _apiService.currentUser != null) {
@@ -57,7 +59,7 @@ class _LoginScreenState extends State<LoginScreen> {
         _savedUser = _apiService.currentUser;
         _hasSavedSession = true;
         _selectedRole = _savedUser!.role;
-        _identifierController.text = _savedUser!.phoneNumber ?? _savedUser!.email ?? '';
+        _identifierController.text = _savedUserIdentifier(_savedUser!);
       });
     }
   }
@@ -95,7 +97,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _selectedRole = role;
       _showSeniorPasswordFallback = false;
       if (_hasSavedSession && _savedUser != null && _savedUser!.role == role) {
-        _identifierController.text = _savedUser!.phoneNumber ?? _savedUser!.email ?? '';
+        _identifierController.text = _savedUserIdentifier(_savedUser!);
       } else {
         _identifierController.clear();
         _passwordController.clear();
@@ -112,27 +114,38 @@ class _LoginScreenState extends State<LoginScreen> {
 
     if (!authenticated || !mounted) return;
 
-    final targetRole = _savedUser?.role ?? _selectedRole;
-    Widget targetScreen;
-    switch (targetRole) {
-      case UserRole.senior:
-        targetScreen = const SeniorDashboardScreen();
-        break;
-      case UserRole.family:
-        targetScreen = const FamilyDashboardScreen();
-        break;
-      case UserRole.caregiver:
-        targetScreen = const CaregiverDashboardScreen();
-        break;
-      case UserRole.admin:
-        targetScreen = const AdminDashboardScreen();
-        break;
+    // Renew access token via POST /api/v1/auth/refresh when backend is reachable
+    try {
+      final refreshed = await _apiService.refreshAccessToken();
+      if (!refreshed) {
+        if (!mounted) return;
+        setState(() {
+          _hasSavedSession = false;
+          _savedUser = null;
+          _passwordController.clear();
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Session expired. Please sign in again.'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+        return;
+      }
+      if (_apiService.currentUser != null) {
+        _savedUser = _apiService.currentUser;
+      }
+    } catch (_) {
+      // Offline/unreachable backend: allow unlocking cached session
     }
 
-    Navigator.pushAndRemoveUntil(
+    if (!mounted) return;
+
+    final targetRole = _savedUser?.role ?? _selectedRole;
+    await navigateToProtectedDashboard(
       context,
-      MaterialPageRoute(builder: (_) => targetScreen),
-      (route) => false,
+      targetRole: targetRole,
+      clearStack: true,
     );
   }
 
@@ -193,26 +206,10 @@ class _LoginScreenState extends State<LoginScreen> {
       );
 
       // Role-Enforced Route Dispatch
-      Widget targetScreen;
-      switch (user.role) {
-        case UserRole.senior:
-          targetScreen = const SeniorDashboardScreen();
-          break;
-        case UserRole.family:
-          targetScreen = const FamilyDashboardScreen();
-          break;
-        case UserRole.caregiver:
-          targetScreen = const CaregiverDashboardScreen();
-          break;
-        case UserRole.admin:
-          targetScreen = const AdminDashboardScreen();
-          break;
-      }
-
-      Navigator.pushAndRemoveUntil(
+      await navigateToProtectedDashboard(
         context,
-        MaterialPageRoute(builder: (_) => targetScreen),
-        (route) => false,
+        targetRole: user.role,
+        clearStack: true,
       );
     } catch (e) {
       if (!mounted) return;
@@ -351,7 +348,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    '${_savedUser!.phoneNumber ?? _savedUser!.email ?? ''} (${_savedUser!.role.name.toUpperCase()})',
+                                    '${_savedUserIdentifier(_savedUser!)} (${_savedUser!.role.name.toUpperCase()})',
                                     style: const TextStyle(
                                       fontSize: 12,
                                       color: AppColors.textSecondary,
@@ -673,95 +670,6 @@ class _LoginScreenState extends State<LoginScreen> {
                         _fillDemoCredentials(_selectedRole);
                       });
                     },
-                  ),
-                ),
-
-                const SizedBox(height: 28),
-
-                // Instant Preview Hub for Evaluation
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade50,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.grey.shade300),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.visibility_outlined, size: 16, color: Colors.grey.shade700),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Instant Dashboard Previews',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.grey.shade700,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          OutlinedButton.icon(
-                            icon: const Icon(Icons.elderly_rounded, size: 16, color: AppColors.primaryBlue),
-                            label: const Text('Senior', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.primaryBlue,
-                              side: const BorderSide(color: AppColors.primaryBlue),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            ),
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => const SeniorDashboardScreen()),
-                              );
-                            },
-                          ),
-                          OutlinedButton.icon(
-                            icon: const Icon(Icons.family_restroom_rounded, size: 16, color: AppColors.familyRole),
-                            label: const Text('Family', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.familyRole,
-                              side: const BorderSide(color: AppColors.familyRole),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            ),
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => const FamilyDashboardScreen()),
-                              );
-                            },
-                          ),
-                          OutlinedButton.icon(
-                            icon: const Icon(Icons.medical_services_rounded, size: 16, color: AppColors.mintGreen),
-                            label: const Text('Caregiver', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.mintGreen,
-                              side: const BorderSide(color: AppColors.mintGreen),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            ),
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => const CaregiverDashboardScreen()),
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                    ],
                   ),
                 ),
 

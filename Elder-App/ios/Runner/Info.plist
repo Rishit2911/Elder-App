@@ -62,6 +62,8 @@
 	<string>Elder Seva requires photo library access to upload medical records and prescription documents.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Elder Seva uses Face ID to securely authenticate senior citizens without passwords.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Elder Seva uses your live GPS location to share accurate coordinates during an SOS emergency.</string>
 
 	<!-- Allow HTTP local network connections for development -->
 	<key>NSAppTransportSecurity</key>

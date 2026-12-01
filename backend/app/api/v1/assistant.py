@@ -1,37 +1,71 @@
 """
 AI Voice Assistant (RAM) – Phase 5
-Provides chat endpoint + conversation history management.
-
-The /chat endpoint currently uses rule-based intent matching as a placeholder.
-Integration with an LLM/RAG pipeline (LangGraph, Gemini, OpenAI, etc.)
-can be dropped in by replacing the intent-matching block below.
+Provides DB-backed chat endpoint + session-isolated conversation history management
+using `ai_chat_history` and real PostgreSQL senior health/care context.
 """
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from typing import Optional
+import uuid
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from typing import List, Optional
 
 from app.core.permissions import get_current_user_payload
 from app.database.connection import get_db
+from app.models.communication import AIChatHistory
+from app.services.ai_service import ai_service
 
 router = APIRouter(prefix="/assistant", tags=["AI Voice Assistant"])
 
-# ---------------------------------------------------------------------------
-# In-memory conversation store (per user, session-scoped)
-# Replace with DB persistence (e.g., ConversationHistory model) for production.
-# ---------------------------------------------------------------------------
-_conversation_store: dict[str, list] = {}
-
 
 class ChatQueryRequest(BaseModel):
-    message: str
+    message: str = Field(..., min_length=1, max_length=2000)
     language: str = "hi"
-    session_id: Optional[str] = None
+    session_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class ClearHistoryRequest(BaseModel):
-    session_id: Optional[str] = None
+    session_id: Optional[str] = Field(default=None, max_length=64)
+
+
+def _resolve_user_uuid(current_user: dict) -> uuid.UUID:
+    raw_id = current_user.get("user_id") or current_user.get("sub")
+    if not raw_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user token")
+    try:
+        return uuid.UUID(str(raw_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid user identifier") from exc
+
+
+def _resolve_session_key(raw_session_id: Optional[str], user_uuid: uuid.UUID) -> str:
+    cleaned = (raw_session_id or "").strip()
+    if not cleaned:
+        return str(user_uuid)
+    if len(cleaned) > 64:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="session_id max length is 64")
+    return cleaned
+
+
+async def _ensure_session_ownership(db: AsyncSession, session_key: str, user_uuid: uuid.UUID) -> None:
+    """Prevent a user from reading, appending to, or deleting another user's session_id."""
+    foreign_row = (
+        await db.execute(
+            select(AIChatHistory.id)
+            .where(
+                AIChatHistory.session_id == session_key,
+                AIChatHistory.user_id != user_uuid,
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if foreign_row is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: session belongs to another user",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -46,87 +80,53 @@ async def chat_with_assistant(
 ):
     """
     RAM AI Voice Assistant chat endpoint.
-
-    Currently uses rule-based intent matching over key Hindi/English healthcare terms.
-    Designed to be replaced by an LLM/RAG call without changing the response contract.
-
-    Response contract (Flutter expects):
-      reply_text: str          – primary response text (Hindi/English)
-      response_text: str       – alias for reply_text
-      detected_intent: str|None
-      audio_tts_url: str|None  – reserved for server-side TTS (optional)
-      action_triggered: str|None
+    Grounded in actual user/senior records and persisted in `ai_chat_history`.
     """
-    user_id = str(current_user.get("user_id") or current_user.get("sub") or "anon")
-    session_key = payload.session_id or user_id
-    user_query = payload.message.lower()
+    user_uuid = _resolve_user_uuid(current_user)
+    session_key = _resolve_session_key(payload.session_id, user_uuid)
+    await _ensure_session_ownership(db, session_key, user_uuid)
 
-    # --- Intent matching ---
-    detected_intent = None
-    if any(kw in payload.message for kw in ["दवाई", "दवा", "medicine", "tablet", "pill"]):
-        reply = (
-            "दादाजी, आपकी अगली दवाई Metformin 500mg आज दोपहर 2:00 बजे खाने के बाद है। "
-            "Amlodipine 5mg रात 9:00 बजे लेनी है।"
+    senior_context = await ai_service.build_senior_context(db, user_uuid)
+    senior_id = senior_context.get("senior_id")
+
+    reply, detected_intent, action_triggered = await ai_service.generate_response(
+        query=payload.message,
+        senior_context=senior_context,
+        language=payload.language,
+    )
+
+    db.add(
+        AIChatHistory(
+            user_id=user_uuid,
+            senior_id=senior_id,
+            session_id=session_key,
+            role="user",
+            assistant_name="RAM",
+            message_text=payload.message.strip(),
+            intent_detected=detected_intent,
+            is_private=True,
         )
-        detected_intent = "medicine_schedule_query"
-
-    elif any(kw in payload.message for kw in ["बीपी", "BP", "blood pressure", "bp"]):
-        reply = "दादाजी, आज सुबह आपका ब्लड प्रेशर 120/80 mmHg था, जो कि बिल्कुल सामान्य है।"
-        detected_intent = "vital_signs_query"
-
-    elif any(kw in user_query for kw in ["doctor", "डॉक्टर", "appointment", "appointment"]):
-        reply = (
-            "आपकी अगली डॉक्टर विजिट Dr. Ramesh Gupta (Cardiologist) के साथ "
-            "5 December 2026, सुबह 10:30 बजे है।"
+    )
+    db.add(
+        AIChatHistory(
+            user_id=user_uuid,
+            senior_id=senior_id,
+            session_id=session_key,
+            role="assistant",
+            assistant_name="RAM",
+            message_text=reply,
+            intent_detected=detected_intent,
+            is_private=True,
         )
-        detected_intent = "doctor_appointment_query"
-
-    elif any(kw in user_query for kw in ["emergency", "help", "मदद", "sos", "ambulance"]):
-        reply = (
-            "दादाजी, अगर आपको कोई emergency है तो तुरंत SOS बटन दबाएं। "
-            "National Emergency: 112 | Ambulance: 108"
-        )
-        detected_intent = "emergency_query"
-
-    elif any(kw in user_query for kw in ["family", "परिवार", "call", "बेटा", "बेटी"]):
-        reply = "दादाजी, क्या आप परिवार के किसी सदस्य को कॉल करना चाहते हैं? Home tab से Family देखें।"
-        detected_intent = "family_contact_query"
-
-    elif any(kw in user_query for kw in ["reminder", "याद", "alarm", "schedule"]):
-        reply = "आज के reminders: सुबह दवाई ✓, शाम की Walk 5pm, रात की दवाई 9pm। सब ठीक है दादाजी!"
-        detected_intent = "reminder_query"
-
-    else:
-        reply = (
-            "नमस्ते दादाजी! मैं RAM हूँ, आपका personal healthcare assistant। "
-            "आप मुझसे दवाई, ब्लड प्रेशर, डॉक्टर विजिट, या emergency के बारे में पूछ सकते हैं।"
-        )
-
-    # --- Store in session history ---
-    if session_key not in _conversation_store:
-        _conversation_store[session_key] = []
-
-    _conversation_store[session_key].append({
-        "role": "user",
-        "text": payload.message,
-        "language": payload.language,
-    })
-    _conversation_store[session_key].append({
-        "role": "assistant",
-        "text": reply,
-        "detected_intent": detected_intent,
-    })
-
-    # Keep last 40 turns per session to avoid unbounded memory growth
-    if len(_conversation_store[session_key]) > 40:
-        _conversation_store[session_key] = _conversation_store[session_key][-40:]
+    )
+    await db.commit()
 
     return {
         "reply_text": reply,
         "response_text": reply,
         "detected_intent": detected_intent,
         "audio_tts_url": None,
-        "action_triggered": None,
+        "action_triggered": action_triggered,
         "session_id": session_key,
     }
 
@@ -137,15 +137,48 @@ async def chat_with_assistant(
 
 @router.get("/history")
 async def get_chat_history(
+    session_id: Optional[str] = Query(default=None, max_length=64),
+    limit: int = Query(default=50, ge=1, le=200),
     current_user: dict = Depends(get_current_user_payload),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Return conversation history for the current user's session."""
-    user_id = str(current_user.get("user_id") or current_user.get("sub") or "anon")
-    history = _conversation_store.get(user_id, [])
+    """Return persistent conversation history for the authenticated user's session."""
+    user_uuid = _resolve_user_uuid(current_user)
+    session_key = _resolve_session_key(session_id, user_uuid)
+    await _ensure_session_ownership(db, session_key, user_uuid)
+
+    rows = list(
+        (
+            await db.execute(
+                select(AIChatHistory)
+                .where(
+                    AIChatHistory.user_id == user_uuid,
+                    AIChatHistory.session_id == session_key,
+                )
+                .order_by(AIChatHistory.created_at.asc())
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    messages = [
+        {
+            "id": str(row.id),
+            "role": row.role,
+            "text": row.message_text,
+            "assistant_name": row.assistant_name,
+            "detected_intent": row.intent_detected,
+            "created_at": row.created_at.isoformat(),
+        }
+        for row in rows
+    ]
+
     return {
-        "session_id": user_id,
-        "messages": history,
-        "count": len(history),
+        "session_id": session_key,
+        "messages": messages,
+        "count": len(messages),
     }
 
 
@@ -155,11 +188,28 @@ async def get_chat_history(
 
 @router.delete("/history")
 async def clear_chat_history(
-    req: ClearHistoryRequest,
+    req: Optional[ClearHistoryRequest] = Body(default=None),
+    session_id: Optional[str] = Query(default=None, max_length=64),
     current_user: dict = Depends(get_current_user_payload),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Clear conversation history for the current user."""
-    user_id = str(current_user.get("user_id") or current_user.get("sub") or "anon")
-    session_key = req.session_id or user_id
-    _conversation_store.pop(session_key, None)
-    return {"success": True, "message": "Conversation history cleared."}
+    """Clear persistent conversation history for the authenticated user's session."""
+    user_uuid = _resolve_user_uuid(current_user)
+    requested_session = session_id or (req.session_id if req else None)
+    session_key = _resolve_session_key(requested_session, user_uuid)
+    await _ensure_session_ownership(db, session_key, user_uuid)
+
+    result = await db.execute(
+        delete(AIChatHistory).where(
+            AIChatHistory.user_id == user_uuid,
+            AIChatHistory.session_id == session_key,
+        )
+    )
+    await db.commit()
+
+    return {
+        "success": True,
+        "message": "Conversation history cleared.",
+        "session_id": session_key,
+        "deleted_count": result.rowcount or 0,
+    }

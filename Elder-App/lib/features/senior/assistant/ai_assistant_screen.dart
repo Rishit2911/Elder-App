@@ -8,7 +8,14 @@ import '../../../data/services/api_service.dart';
 import '../../../data/services/speech_service.dart';
 
 class AIAssistantScreen extends StatefulWidget {
-  const AIAssistantScreen({super.key});
+  final ApiService? apiService;
+  final SpeechService? speechService;
+
+  const AIAssistantScreen({
+    super.key,
+    this.apiService,
+    this.speechService,
+  });
 
   @override
   State<AIAssistantScreen> createState() => _AIAssistantScreenState();
@@ -17,8 +24,8 @@ class AIAssistantScreen extends StatefulWidget {
 class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTickerProviderStateMixin {
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
-  final ApiService _api = ApiService();
-  final SpeechService _speech = SpeechService();
+  late final ApiService _api;
+  late final SpeechService _speech;
 
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
@@ -41,6 +48,8 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
   @override
   void initState() {
     super.initState();
+    _api = widget.apiService ?? ApiService();
+    _speech = widget.speechService ?? SpeechService();
     _initPulseAnimation();
     _initSpeechEngine();
     _loadInitialHistory();
@@ -73,12 +82,11 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
     };
   }
 
-  void _loadInitialHistory() {
-    // Welcoming elderly-friendly initial greeting
+  void _addWelcomeGreeting() {
     _messages.add(
       ChatMessageModel(
         id: 'msg-welcome-0',
-        text: 'नमस्ते दादाजी! I am RAM, your personal AI healthcare companion. '
+        text: 'नमस्ते! I am RAM, your personal AI healthcare companion. '
             'You can ask me about your medicines, blood pressure, doctor visits, '
             'or press the microphone to talk to me in Hindi or English.',
         sender: MessageSender.assistant,
@@ -86,6 +94,42 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
         intent: 'greeting',
       ),
     );
+  }
+
+  Future<void> _loadInitialHistory() async {
+    _addWelcomeGreeting();
+    try {
+      final res = await _api.getChatHistory();
+      final rawMessages = res['messages'];
+      if (rawMessages is List && rawMessages.isNotEmpty) {
+        final loaded = <ChatMessageModel>[];
+        for (int i = 0; i < rawMessages.length; i++) {
+          final item = rawMessages[i];
+          if (item is Map<String, dynamic>) {
+            final roleStr = (item['role'] ?? 'assistant').toString();
+            loaded.add(
+              ChatMessageModel(
+                id: (item['id'] ?? 'hist-$i').toString(),
+                text: (item['text'] ?? '').toString(),
+                sender: roleStr == 'user' ? MessageSender.user : MessageSender.assistant,
+                timestamp: DateTime.tryParse((item['created_at'] ?? '').toString()) ?? DateTime.now(),
+                intent: item['detected_intent']?.toString(),
+              ),
+            );
+          }
+        }
+        if (loaded.isNotEmpty && mounted) {
+          setState(() {
+            _messages
+              ..clear()
+              ..addAll(loaded);
+          });
+          _scrollToBottom();
+        }
+      }
+    } catch (e) {
+      debugPrint('[AIAssistantScreen] History load skipped/offline: $e');
+    }
   }
 
   @override
@@ -138,10 +182,14 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
 
     try {
       // 1. Call Backend FastAPI Assistant Endpoint: POST /api/v1/assistant/chat
-      final res = await _api.chatWithAssistant(message: cleanQuery);
+      final detectedLang = RegExp(r'[\u0900-\u097F]').hasMatch(cleanQuery) ? 'hi' : 'en';
+      final res = await _api.chatWithAssistant(
+        message: cleanQuery,
+        language: detectedLang,
+      );
       final replyText = res['reply_text'] ??
           res['response_text'] ??
-          'नमस्ते दादाजी! Your request has been recorded.';
+          'Your request has been recorded.';
       final intent = res['detected_intent']?.toString();
       final audioUrl = res['audio_tts_url']?.toString();
 
@@ -168,27 +216,21 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
     } catch (e) {
       debugPrint('[AIAssistantScreen] Backend chat error: $e');
 
-      // Safe contextual elderly fallback when server is unreachable or offline
-      String fallbackAnswer;
+      // Honest offline fallback: never fabricate medicines, vitals, or doctor visits
       final qLower = cleanQuery.toLowerCase();
+      final isDevanagari = RegExp(r'[\u0900-\u097F]').hasMatch(cleanQuery);
+      String fallbackAnswer;
+      String fallbackIntent = 'offline_error';
 
-      if (qLower.contains('medicine') ||
-          qLower.contains('tablet') ||
-          qLower.contains('morning') ||
-          qLower.contains('दवाई') ||
-          qLower.contains('दवा')) {
-        fallbackAnswer = 'दादाजी, आपकी सुबह की Metformin 500mg ली जा चुकी है। अगली दवा Atorvastatin 20mg आज रात 8:00 बजे खाने के बाद है।';
-      } else if (qLower.contains('bp') ||
-          qLower.contains('blood pressure') ||
-          qLower.contains('reading') ||
-          qLower.contains('बीपी')) {
-        fallbackAnswer = 'दादाजी, आज सुबह आपका ब्लड प्रेशर 120/80 mmHg रिकॉर्ड किया गया था, जो कि बिल्कुल स्वस्थ सामान्य स्तर पर है।';
-      } else if (qLower.contains('doctor') || qLower.contains('visit') || qLower.contains('डॉक्टर')) {
-        fallbackAnswer = 'दादाजी, आपका अगला परामर्श Dr. Alok Sharma के साथ कल सुबह 11:30 बजे निर्धारित है।';
-      } else if (qLower.contains('emergency') || qLower.contains('sos') || qLower.contains('मदद')) {
-        fallbackAnswer = 'दादाजी, यदि आपको कोई आपातकालीन सहायता चाहिए, तो नीचे दिए गए लाल SOS बटन को दबाएं या 112 डायल करें। हम तुरंत आपके परिवार को सूचित करेंगे।';
+      if (qLower.contains('emergency') || qLower.contains('sos') || qLower.contains('मदद') || qLower.contains('ambulance')) {
+        fallbackIntent = 'emergency_query';
+        fallbackAnswer = isDevanagari
+            ? 'आप अभी ऑफ़लाइन हैं, लेकिन आपातकालीन सहायता के लिए कृपया नीचे दिया गया लाल SOS बटन दबाएं या 112 / 108 डायल करें।'
+            : 'You appear to be offline. For immediate emergency help, press the red SOS button below or dial 112 / 108.';
       } else {
-        fallbackAnswer = 'नमस्ते दादाजी! मैं RAM हूँ। आपका इंटरनेट कनेक्शन धीमा हो सकता है, लेकिन मैं आपकी सहायता के लिए तैयार हूँ। आप अपनी दवाई, बीपी या डॉक्टर के बारे में पूछ सकते हैं।';
+        fallbackAnswer = isDevanagari
+            ? 'मैं अभी सर्वर से जुड़ नहीं पा रहा हूँ (ऑफ़लाइन)। आपका स्वास्थ्य डेटा देखने के लिए कृपया इंटरनेट कनेक्शन जांचें और पुनः प्रयास करें।'
+            : 'I cannot reach the server right now (offline), so I cannot check your live health records. Please check your internet connection and try again.';
       }
 
       final fallbackMsg = ChatMessageModel(
@@ -196,7 +238,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
         text: fallbackAnswer,
         sender: MessageSender.assistant,
         timestamp: DateTime.now(),
-        intent: 'offline_fallback',
+        intent: fallbackIntent,
       );
 
       if (!mounted) return;
@@ -308,7 +350,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
               if (!mounted) return;
               setState(() {
                 _messages.clear();
-                _loadInitialHistory();
+                _addWelcomeGreeting();
                 _speech.stopSpeaking();
               });
 

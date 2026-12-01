@@ -1,7 +1,9 @@
 import hashlib
 import io
+import logging
 import math
 import os
+from pathlib import Path
 from typing import Optional, Tuple
 import cv2
 import numpy as np
@@ -10,50 +12,59 @@ from fastapi import HTTPException, UploadFile, status
 from app.core.security import decrypt_face_embedding, encrypt_face_embedding
 from app.models.biometrics import FaceProfile
 
+logger = logging.getLogger(__name__)
+_BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+
 
 class FaceRecognitionService:
     """
     Production-grade Computer Vision & Biometric Authentication Engine:
-    - OpenCV deep metric & chrominance adaptive face detection
+    - OpenCV YuNet face detection & landmark-guided alignment
     - Image quality assessment (Laplacian blur & brightness checks)
     - Genuine frequency-domain / texture anti-spoofing liveness check
-    - 512-D ArcFace-compatible embedding extraction & L2-normalization
+    - 128-D SFace deep CNN embedding extraction (512-D fallback if ONNX absent)
     - AES-256-GCM encryption at rest
-    - Vectorized Cosine Similarity evaluation (threshold: 0.68)
+    - Vectorized Cosine Similarity evaluation
     """
 
     def __init__(
         self,
-        yunet_model_path: str = "models/face_detection_yunet_2023mar.onnx",
-        sface_model_path: str = "models/face_recognition_sface_2021dec.onnx"
+        yunet_model_path: Optional[str] = None,
+        sface_model_path: Optional[str] = None
     ):
-        self.yunet_model_path = yunet_model_path
-        self.sface_model_path = sface_model_path
+        yunet_path = yunet_model_path or str(_BACKEND_DIR / "models" / "face_detection_yunet_2023mar.onnx")
+        sface_path = sface_model_path or str(_BACKEND_DIR / "models" / "face_recognition_sface_2021dec.onnx")
+        self.yunet_model_path = yunet_path
+        self.sface_model_path = sface_path
         self.detector = None
         self.recognizer = None
 
-        if os.path.exists(yunet_model_path):
+        if os.path.exists(yunet_path):
             try:
                 self.detector = cv2.FaceDetectorYN_create(
-                    yunet_model_path, "", (320, 320), 0.5, 0.3, 5000
+                    yunet_path, "", (320, 320), 0.5, 0.3, 5000
                 )
             except Exception as e:
-                print(f"[FACE SERVICE] YuNet load error: {e}")
+                logger.warning("YuNet load error: %s", e)
                 self.detector = None
 
-        if os.path.exists(sface_model_path):
+        if os.path.exists(sface_path):
             try:
                 self.recognizer = cv2.FaceRecognizerSF_create(
-                    sface_model_path, ""
+                    sface_path, ""
                 )
             except Exception as e:
-                print(f"[FACE SERVICE] SFace load error: {e}")
+                logger.warning("SFace load error: %s", e)
                 self.recognizer = None
 
         # SFace Deep CNN Cosine Similarity Threshold:
         # Benchmark: Same person across lighting/angles = 0.88 - 0.97. Different people < 0.40.
-        self.match_threshold = 0.50
+        self.match_threshold = 0.75
         self.blur_threshold = 12.0  # Minimum Laplacian variance for sharpness
+
+    @property
+    def active_model_version(self) -> str:
+        return "sface_2021dec" if self.recognizer is not None else "fallback_grad_512d"
 
     def validate_and_decode_image(self, image_bytes: bytes) -> np.ndarray:
         """Decode image bytes and ensure valid image format."""
@@ -251,7 +262,6 @@ class FaceRecognitionService:
         """
         if self.recognizer is not None:
             try:
-                # Ensure 112x112 RGB input for SFace model
                 crop_112 = face_crop
                 if crop_112.shape[0] != 112 or crop_112.shape[1] != 112:
                     crop_112 = cv2.resize(face_crop, (112, 112))
@@ -265,7 +275,7 @@ class FaceRecognitionService:
                     feat_vec = feat_vec / norm
                 return feat_vec.tobytes()
             except Exception as e:
-                print(f"[FACE SERVICE] SFace extraction fallback: {e}")
+                logger.warning("SFace extraction fallback: %s", e)
 
         return self._extract_fallback_512d_embedding(face_crop)
 

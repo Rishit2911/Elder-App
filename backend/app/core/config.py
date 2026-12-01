@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     # Security & Cryptography Keys
     SECRET_KEY: str = "c8a49e5d2b7f1a304e8d2c9b1f0a5e7d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f"
     REFRESH_SECRET_KEY: str = "1f0a5e7d3c2b1a0f9e8d7c6b5a4f3e2d1c0b9a8fc8a49e5d2b7f1a304e8d2c9b"
-    BIOMETRIC_MASTER_KEY: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    BIOMETRIC_MASTER_KEY: str = ""
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 10080  # 7 days for seamless development & senior testing
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7

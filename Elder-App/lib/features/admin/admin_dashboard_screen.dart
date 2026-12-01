@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
-import '../../data/services/auth_api_service.dart';
-import '../auth/login_screen.dart';
+import '../../core/utils/auth_navigation_helper.dart';
+import '../../data/models/user_model.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
   const AdminDashboardScreen({super.key});
@@ -11,7 +11,6 @@ class AdminDashboardScreen extends StatefulWidget {
 }
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
-  final AuthApiService _authApi = AuthApiService();
   int _activeTabIndex = 0;
 
   final Map<String, dynamic> _systemStats = {
@@ -75,15 +74,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: AppColors.coralRed),
             tooltip: 'Logout',
-            onPressed: () async {
-              await _authApi.logout();
-              if (!context.mounted) return;
-              Navigator.pushAndRemoveUntil(
-                context,
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
-                (route) => false,
-              );
-            },
+            onPressed: () => performSignOut(context, initialRole: UserRole.admin),
           ),
           const SizedBox(width: 8),
         ],

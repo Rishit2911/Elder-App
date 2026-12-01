@@ -129,70 +129,6 @@ async def get_senior_medicines(
     )
     medicines = (await db.execute(stmt)).scalars().all()
 
-    # Seed default elderly medicines into PostgreSQL if senior has none yet
-    if not medicines:
-        seeds = [
-            {
-                "name": "Amlodipine",
-                "dosage_strength": "5 mg",
-                "form": "tablet",
-                "meal_relation": "after_breakfast",
-                "color_code": "#2563EB",
-                "remaining_quantity": 18,
-                "total_quantity": 30,
-                "instructions": "Take 1 tablet after breakfast with water",
-                "schedules": [{"time": time(8, 0, 0), "dose": 1.0}]
-            },
-            {
-                "name": "Metformin",
-                "dosage_strength": "500 mg",
-                "form": "tablet",
-                "meal_relation": "after_lunch",
-                "color_code": "#059669",
-                "remaining_quantity": 6,
-                "total_quantity": 30,
-                "instructions": "Take with lunch to reduce stomach upset",
-                "schedules": [{"time": time(13, 30, 0), "dose": 1.0}]
-            },
-            {
-                "name": "Vitamin D3",
-                "dosage_strength": "60,000 IU",
-                "form": "capsule",
-                "meal_relation": "after_dinner",
-                "color_code": "#D97706",
-                "remaining_quantity": 24,
-                "total_quantity": 30,
-                "instructions": "Take once weekly at bedtime with warm milk",
-                "schedules": [{"time": time(21, 0, 0), "dose": 1.0}]
-            }
-        ]
-        for s in seeds:
-            m = Medicine(
-                senior_id=resolved_id,
-                name=s["name"],
-                dosage_strength=s["dosage_strength"],
-                form=s["form"],
-                meal_relation=s["meal_relation"],
-                color_code=s["color_code"],
-                remaining_quantity=s["remaining_quantity"],
-                total_quantity=s["total_quantity"],
-                start_date=date.today(),
-                instructions=s["instructions"],
-                is_active=True
-            )
-            db.add(m)
-            await db.flush()
-            for sc in s["schedules"]:
-                ms = MedicineSchedule(
-                    medicine_id=m.id,
-                    time_of_day=sc["time"],
-                    dose_quantity=sc["dose"],
-                    reminder_lead_minutes=10
-                )
-                db.add(ms)
-        await db.commit()
-        medicines = (await db.execute(stmt)).scalars().all()
-
     now = datetime.now(timezone.utc)
     today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
 
@@ -702,29 +638,39 @@ async def log_medicine_adherence(
 @router.get("/seniors/{senior_id}/records")
 async def get_health_records(
     senior_id: str,
-    record_type: str = Query("vitals"),
+    record_type: Optional[str] = Query(None),
     current_user: dict = Depends(get_current_user_payload),
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Retrieve health records and vitals for "Health Tracker" card.
+    Retrieve real persisted health records and vitals for "Health Tracker" card.
     """
     resolved_id = await _resolve_senior_id(senior_id, current_user, db)
     await check_senior_rebac_access(resolved_id, module="health_records", required_level="view_only", user=current_user, db=db)
+
+    stmt = select(HealthRecord).where(HealthRecord.senior_id == resolved_id)
+    if record_type:
+        stmt = stmt.where(HealthRecord.record_type == record_type)
+    stmt = stmt.order_by(desc(HealthRecord.recorded_at))
+    rows = (await db.execute(stmt)).scalars().all()
 
     return {
         "senior_id": str(resolved_id),
         "record_type": record_type,
         "items": [
             {
-                "title": "Morning Vitals Check",
-                "recorded_at": "2026-11-06T08:30:00Z",
-                "bp_systolic": 120,
-                "bp_diastolic": 80,
-                "glucose": 110.0,
-                "heart_rate": 72
+                "id": str(r.id),
+                "title": r.title,
+                "record_type": r.record_type,
+                "recorded_at": r.recorded_at.isoformat(),
+                "bp_systolic": r.vital_bp_systolic,
+                "bp_diastolic": r.vital_bp_diastolic,
+                "glucose": float(r.vital_blood_glucose) if r.vital_blood_glucose is not None else None,
+                "heart_rate": r.vital_heart_rate,
+                "notes": r.notes,
             }
-        ]
+            for r in rows
+        ],
     }
 
 
@@ -736,15 +682,33 @@ async def create_health_record(
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Add a new vitals entry or health document.
+    Persist a new vitals entry or health record in PostgreSQL.
     """
     resolved_id = await _resolve_senior_id(senior_id, current_user, db)
     await check_senior_rebac_access(resolved_id, module="health_records", required_level="full_management", user=current_user, db=db)
 
+    user_id = UUID(current_user["sub"])
+    rec = HealthRecord(
+        senior_id=resolved_id,
+        title=payload.title,
+        record_type=payload.record_type,
+        recorded_at=payload.recorded_at,
+        recorded_by_user_id=user_id,
+        vital_bp_systolic=payload.vital_bp_systolic,
+        vital_bp_diastolic=payload.vital_bp_diastolic,
+        vital_heart_rate=payload.vital_heart_rate,
+        vital_blood_glucose=payload.vital_blood_glucose,
+        notes=payload.notes,
+    )
+    db.add(rec)
+    await db.commit()
+    await db.refresh(rec)
+
     return {
         "message": "Health record recorded successfully",
-        "title": payload.title,
-        "senior_id": str(resolved_id)
+        "id": str(rec.id),
+        "title": rec.title,
+        "senior_id": str(resolved_id),
     }
 
 

@@ -97,13 +97,15 @@ def test_face_biometrics_feature_extraction_and_matching():
     emb2 = face_service.extract_embedding(crop2)
     emb3 = face_service.extract_embedding(crop3)
 
-    assert len(emb1) == 512 * 4
+    assert len(emb1) == 128 * 4
 
     sim_same = face_service.compute_similarity(emb1, emb2)
     sim_diff = face_service.compute_similarity(emb1, emb3)
 
     assert sim_same >= 0.85, f"Expected same identity similarity >= 0.85, got {sim_same}"
-    assert sim_diff < 0.60, f"Expected different identity similarity < 0.60, got {sim_diff}"
+    assert sim_diff < face_service.match_threshold, (
+        f"Expected different identity similarity < {face_service.match_threshold}, got {sim_diff}"
+    )
 
 
 # ==============================================================================
@@ -527,4 +529,253 @@ def test_consent_and_idor_protection(client: TestClient):
         headers={"Authorization": f"Bearer {token_b}"}
     )
     assert idor_res.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_step1_email_normalization_platform_fullname_and_login_session(client: TestClient):
+    from datetime import date
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+    from app.core.config import settings
+    from app.models.biometrics import Device, LoginSession
+    from app.models.users import SeniorProfile, User
+
+    # 1. Mixed-case email normalization + DOB + emergencyNotes on senior registration
+    senior_phone = f"+9190{random.randint(10000000, 99999999)}"
+    mixed_email = f"Senior.Mixed_{uuid.uuid4().hex[:6]}@Example.COM"
+    password = "StrongPassword123!"
+    reg_res = client.post("/api/v1/auth/register/senior", json={
+        "fullName": "Kailash Test Sharma",
+        "phoneNumber": senior_phone,
+        "email": mixed_email,
+        "password": password,
+        "dateOfBirth": "1951-07-15",
+        "emergencyNotes": "Cardiac patient"
+    })
+    assert reg_res.status_code == 201
+    user_id = uuid.UUID(reg_res.json()["data"]["userId"])
+
+    # Duplicate lowercase email rejected with 409
+    dup_res = client.post("/api/v1/auth/register/family", json={
+        "fullName": "Dup Family",
+        "phoneNumber": f"+9190{random.randint(10000000, 99999999)}",
+        "email": mixed_email.lower(),
+        "password": password,
+        "relationshipType": "son"
+    })
+    assert dup_res.status_code == 409
+
+    # 2. Failed login (bad password) and role mismatch both recorded in login_sessions
+    bad_pw = client.post("/api/v1/auth/login", json={
+        "emailOrPhone": mixed_email.upper(),
+        "password": "WrongPassword!",
+        "deviceUuid": "ios-test-dev-1",
+        "platform": "ios"
+    })
+    assert bad_pw.status_code == 401
+
+    wrong_role = client.post("/api/v1/auth/login", json={
+        "emailOrPhone": mixed_email.lower(),
+        "password": password,
+        "role": "family",
+        "deviceUuid": "ios-test-dev-1",
+        "platform": "ios"
+    })
+    assert wrong_role.status_code == 403
+
+    # 3. Successful login by email returns fullName + records platform="ios" + LoginSession
+    ok_login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "emailOrPhone": mixed_email.lower(),
+            "password": password,
+            "role": "senior",
+            "deviceUuid": "ios-test-dev-1",
+            "platform": "iOS"
+        },
+        headers={"User-Agent": "ElderlySeva-TestAgent/1.0"}
+    )
+    assert ok_login.status_code == 200
+    login_data = ok_login.json()["data"]
+    assert login_data["user"]["fullName"] == "Kailash Test Sharma"
+    assert login_data["user"]["email"] == mixed_email.lower()
+
+    # 4. Refresh token preserves fullName & updates device platform
+    ref_res = client.post("/api/v1/auth/refresh", json={
+        "refreshToken": login_data["refresh_token"],
+        "deviceUuid": "ios-test-dev-1",
+        "platform": "web"
+    })
+    assert ref_res.status_code == 200
+    assert ref_res.json()["data"]["user"]["fullName"] == "Kailash Test Sharma"
+
+    # 5. Verify PostgreSQL persistence directly
+    eng = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    sf = async_sessionmaker(bind=eng, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with sf() as db:
+            db_user = (await db.execute(select(User).where(User.id == user_id))).scalars().first()
+            assert db_user is not None
+            assert db_user.email == mixed_email.lower()
+
+            db_prof = (await db.execute(select(SeniorProfile).where(SeniorProfile.user_id == user_id))).scalars().first()
+            assert db_prof is not None
+            assert db_prof.date_of_birth == date(1951, 7, 15)
+            assert db_prof.emergency_notes == "Cardiac patient"
+
+            db_dev = (await db.execute(select(Device).where(Device.user_id == user_id, Device.device_uuid == "ios-test-dev-1"))).scalars().first()
+            assert db_dev is not None
+            assert db_dev.platform == "web"
+
+            sessions = list((await db.execute(select(LoginSession).where(LoginSession.user_id == user_id))).scalars().all())
+            reasons = sorted([(s.is_successful, s.failure_reason) for s in sessions])
+            assert (False, "bad_password") in reasons
+            assert (False, "role_mismatch") in reasons
+            assert (True, None) in reasons
+            assert any(s.user_agent == "ElderlySeva-TestAgent/1.0" for s in sessions if s.is_successful)
+    finally:
+        await eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_step2_biometric_re_enroll_model_version_and_login_sessions(client: TestClient):
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+    from app.core.config import settings
+    from app.core.security import decrypt_face_embedding
+    from app.models.biometrics import FaceProfile, LoginSession
+    from app.models.payments import AuditLog
+    from app.models.users import UserConsent
+    from app.services.face_service import face_service
+
+    phone = f"+9191{random.randint(10000000, 99999999)}"
+    email = f"Senior.Bio_{uuid.uuid4().hex[:6]}@Example.COM"
+    password = "BiometricPassword123!"
+
+    reg_res = client.post("/api/v1/auth/register/senior", json={
+        "fullName": "Step2 Senior Bio",
+        "phoneNumber": phone,
+        "email": email,
+        "password": password,
+        "dateOfBirth": "1950-04-12",
+        "emergencyNotes": "No known allergies"
+    })
+    assert reg_res.status_code == 201
+    user_id = uuid.UUID(reg_res.json()["data"]["userId"])
+
+    login_res = client.post("/api/v1/auth/login", json={
+        "emailOrPhone": phone,
+        "password": password,
+        "role": "senior",
+    })
+    assert login_res.status_code == 200
+    access_token = login_res.json()["data"]["access_token"]
+
+    # 1. Record biometric consent
+    consent_res = client.post(
+        "/api/v1/auth/consent",
+        json={"consentType": "biometric_face", "isGranted": True},
+        headers={"Authorization": f"Bearer {access_token}"}
+    )
+    assert consent_res.status_code == 201
+
+    # 2. Enroll face using SFace (128-D)
+    enroll_bytes = create_test_face_image(variation=0)
+    enroll_res = client.post(
+        "/api/v1/auth/face/enroll",
+        headers={"Authorization": f"Bearer {access_token}"},
+        files={"face_image": ("enroll.jpg", enroll_bytes, "image/jpeg")}
+    )
+    assert enroll_res.status_code == 201
+    enroll_data = enroll_res.json()["data"]
+    assert enroll_data["modelVersion"] == face_service.active_model_version == "sface_2021dec"
+
+    # 3. Verify mismatch -> 401 and LoginSession failure_reason="below_threshold"
+    diff_bytes = create_different_face_image()
+    mismatch_res = client.post(
+        "/api/v1/auth/face/verify",
+        data={"identifier": phone, "device_uuid": "bio-dev-1"},
+        files={"face_image": ("diff.jpg", diff_bytes, "image/jpeg")}
+    )
+    assert mismatch_res.status_code == 401
+
+    # 4. Verify valid match -> 200 and LoginSession success
+    verify_bytes = create_test_face_image(variation=3)
+    match_res = client.post(
+        "/api/v1/auth/face/verify",
+        data={"identifier": email.upper(), "device_uuid": "bio-dev-1"},
+        files={"face_image": ("match.jpg", verify_bytes, "image/jpeg")},
+        headers={"User-Agent": "Step2-Bio-Agent/1.0"}
+    )
+    assert match_res.status_code == 200
+    assert match_res.json()["data"]["access_token"]
+    assert match_res.json()["data"]["refresh_token"]
+
+    # 5. Re-enroll: wrong password -> 401; valid password -> 200
+    new_face_bytes = create_test_face_image(variation=1)
+    bad_reenroll = client.post(
+        "/api/v1/auth/face/re-enroll",
+        data={"identifier": phone, "password": "WrongPassword!"},
+        files={"face_image": ("reenroll.jpg", new_face_bytes, "image/jpeg")}
+    )
+    assert bad_reenroll.status_code == 401
+
+    ok_reenroll = client.post(
+        "/api/v1/auth/face/re-enroll",
+        data={"identifier": email.upper(), "password": password, "device_uuid": "bio-dev-1"},
+        files={"face_image": ("reenroll.jpg", new_face_bytes, "image/jpeg")}
+    )
+    assert ok_reenroll.status_code == 200
+    reenroll_data = ok_reenroll.json()["data"]
+    assert reenroll_data["access_token"]
+    assert reenroll_data["refresh_token"]
+
+    # 6. Verify encrypted DB persistence, model_version consistency, LoginSession, and AuditLog
+    eng = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
+    sf = async_sessionmaker(bind=eng, class_=AsyncSession, expire_on_commit=False)
+    try:
+        async with sf() as db:
+            consent_row = (
+                await db.execute(
+                    select(UserConsent).where(
+                        UserConsent.user_id == user_id,
+                        UserConsent.consent_type == "biometric_face",
+                    )
+                )
+            ).scalars().first()
+            assert consent_row is not None and consent_row.is_granted is True
+
+            fp = (await db.execute(select(FaceProfile).where(FaceProfile.user_id == user_id))).scalars().first()
+            assert fp is not None
+            assert fp.model_version == "sface_2021dec"
+            assert len(fp.encryption_iv) == 12
+            assert len(fp.encryption_tag) == 16
+            decrypted = decrypt_face_embedding(fp.encrypted_embedding, fp.encryption_iv, fp.encryption_tag)
+            assert len(decrypted) == 128 * 4
+
+            sessions = list(
+                (
+                    await db.execute(
+                        select(LoginSession).where(
+                            LoginSession.user_id == user_id,
+                            LoginSession.auth_method == "face_recognition",
+                        )
+                    )
+                ).scalars().all()
+            )
+            assert any((not s.is_successful and s.failure_reason == "below_threshold") for s in sessions)
+            assert any((s.is_successful and s.user_agent == "Step2-Bio-Agent/1.0") for s in sessions)
+
+            audits = list((await db.execute(select(AuditLog).where(AuditLog.actor_user_id == user_id))).scalars().all())
+            actions = {a.action for a in audits}
+            assert "FACE_ENROLL" in actions
+            assert "FACE_RE_ENROLL" in actions
+            for a in audits:
+                if a.action in ("FACE_ENROLL", "FACE_RE_ENROLL"):
+                    assert a.details_json.get("model_version") == "sface_2021dec"
+    finally:
+        await eng.dispose()
+
 

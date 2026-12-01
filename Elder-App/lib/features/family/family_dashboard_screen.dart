@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../core/utils/auth_navigation_helper.dart';
 import '../../core/utils/file_viewer_helper.dart';
 import '../../core/widgets/circular_sos_button.dart';
 import '../../core/widgets/custom_button.dart';
@@ -9,10 +10,6 @@ import '../../data/models/health_record_model.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/app_mock_data.dart';
 import '../../data/services/health_api_service.dart';
-import '../auth/login_screen.dart';
-import '../caregiver/caregiver_dashboard_screen.dart';
-import '../senior/senior_dashboard_screen.dart';
-import '../admin/admin_dashboard_screen.dart';
 import 'senior_health_detail_screen.dart';
 
 class FamilyDashboardScreen extends StatefulWidget {
@@ -542,20 +539,15 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
             tooltip: 'Link with Senior Code',
             onPressed: _showPairSeniorModal,
           ),
-          IconButton(
-            icon: const Icon(Icons.swap_horiz_rounded, color: AppColors.navy),
-            tooltip: 'Switch Role',
-            onPressed: () => _showRoleSwitchDialog(context),
-          ),
+          if (canSwitchPersona())
+            IconButton(
+              icon: const Icon(Icons.swap_horiz_rounded, color: AppColors.navy),
+              tooltip: 'Switch Role',
+              onPressed: () => _showRoleSwitchDialog(context),
+            ),
           IconButton(
             icon: const Icon(Icons.logout_rounded, color: AppColors.navy),
-            onPressed: () {
-              Navigator.pushAndRemoveUntil(
-                context,
-                MaterialPageRoute(builder: (_) => const LoginScreen(initialRole: UserRole.family)),
-                (route) => false,
-              );
-            },
+            onPressed: () => performSignOut(context, initialRole: UserRole.family),
           ),
         ],
       ),
@@ -1612,6 +1604,7 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
   }
 
   void _showRoleSwitchDialog(BuildContext context) {
+    if (!canSwitchPersona()) return;
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1621,9 +1614,11 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              Navigator.pushReplacement(
+              navigateToProtectedDashboard(
                 context,
-                MaterialPageRoute(builder: (_) => const SeniorDashboardScreen()),
+                targetRole: UserRole.senior,
+                replace: true,
+                isPersonaSwitch: true,
               );
             },
             child: const Text('Senior Citizen View'),
@@ -1631,9 +1626,11 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              Navigator.pushReplacement(
+              navigateToProtectedDashboard(
                 context,
-                MaterialPageRoute(builder: (_) => const CaregiverDashboardScreen()),
+                targetRole: UserRole.caregiver,
+                replace: true,
+                isPersonaSwitch: true,
               );
             },
             child: const Text('Caregiver View'),
@@ -1641,9 +1638,11 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              Navigator.pushReplacement(
+              navigateToProtectedDashboard(
                 context,
-                MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
+                targetRole: UserRole.admin,
+                replace: true,
+                isPersonaSwitch: true,
               );
             },
             child: const Text('Admin Console View'),

@@ -1,16 +1,13 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../core/utils/auth_navigation_helper.dart';
 import '../../core/widgets/custom_button.dart';
 import '../../data/models/user_model.dart';
 import '../../data/services/auth_api_service.dart';
 import '../../data/services/native_biometric_service.dart';
 import '../auth/login_screen.dart';
 import '../auth/registration_screen.dart';
-import '../caregiver/caregiver_dashboard_screen.dart';
-import '../family/family_dashboard_screen.dart';
-import '../senior/senior_dashboard_screen.dart';
-import '../admin/admin_dashboard_screen.dart';
 
 class WelcomeScreen extends StatefulWidget {
   const WelcomeScreen({super.key});
@@ -36,6 +33,23 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     final hasSession = await api.restoreSession();
     if (!hasSession || !mounted) return;
 
+    // Validate/renew saved session with backend; clear immediately if expired/revoked (401/403).
+    try {
+      final isValid = await api.refreshAccessToken();
+      if (!isValid) {
+        if (mounted) {
+          setState(() {
+            _savedUser = null;
+            _hasSavedSession = false;
+          });
+        }
+        return;
+      }
+    } catch (_) {
+      // Backend unreachable: retain offline session restoration.
+    }
+
+    if (!mounted) return;
     final user = api.currentUser;
     if (user == null) return;
 
@@ -55,26 +69,10 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
 
     if (!authenticated || !mounted) return;
 
-    Widget destination;
-    switch (user.role) {
-      case UserRole.senior:
-        destination = const SeniorDashboardScreen();
-        break;
-      case UserRole.family:
-        destination = const FamilyDashboardScreen();
-        break;
-      case UserRole.caregiver:
-        destination = const CaregiverDashboardScreen();
-        break;
-      case UserRole.admin:
-        destination = const AdminDashboardScreen();
-        break;
-    }
-
-    Navigator.pushAndRemoveUntil(
+    await navigateToProtectedDashboard(
       context,
-      MaterialPageRoute(builder: (_) => destination),
-      (route) => false,
+      targetRole: user.role,
+      clearStack: true,
     );
   }
 

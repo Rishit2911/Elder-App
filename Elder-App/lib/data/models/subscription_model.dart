@@ -147,9 +147,14 @@ class UserSubscriptionModel {
     this.features = const [],
   });
 
-  bool get isActive => status.toLowerCase() == 'active';
+  bool get isActive =>
+      status.toLowerCase() == 'active' &&
+      !endDate.isBefore(DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day));
   bool get isTrial => status.toLowerCase() == 'trial';
-  bool get isExpired => status.toLowerCase() == 'expired';
+  bool get isExpired =>
+      status.toLowerCase() == 'expired' ||
+      (status.toLowerCase() == 'active' &&
+          endDate.isBefore(DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day)));
 
   int get daysRemaining {
     final now = DateTime.now();
@@ -157,29 +162,36 @@ class UserSubscriptionModel {
     return diff > 0 ? diff : 0;
   }
 
+  factory UserSubscriptionModel.empty() => UserSubscriptionModel(
+        id: '',
+        userId: '',
+        planCode: '',
+        planName: 'No Active Plan',
+        priceInr: 0.0,
+        status: 'none',
+        startDate: DateTime.now(),
+        endDate: DateTime.now(),
+        autoRenew: false,
+        features: const [],
+      );
+
   factory UserSubscriptionModel.fromMap(Map<String, dynamic> map) {
+    final rawStatus = map['status']?.toString() ?? 'none';
     return UserSubscriptionModel(
       id: map['id']?.toString() ?? '',
       userId: map['user_id']?.toString() ?? '',
-      planCode: map['plan_code']?.toString() ?? 'family_monthly',
-      planName: map['plan_name']?.toString() ?? 'Gold Care Plan',
-      priceInr: (map['price_inr'] as num?)?.toDouble() ?? 999.0,
-      status: map['status']?.toString() ?? 'active',
+      planCode: map['plan_code']?.toString() ?? '',
+      planName: map['plan_name']?.toString() ?? (rawStatus == 'none' ? 'No Active Plan' : 'Care Plan'),
+      priceInr: (map['price_inr'] as num?)?.toDouble() ?? 0.0,
+      status: rawStatus,
       startDate: map['start_date'] != null
           ? (DateTime.tryParse(map['start_date'].toString()) ?? DateTime.now())
-          : DateTime.now().subtract(const Duration(days: 15)),
+          : DateTime.now(),
       endDate: map['end_date'] != null
-          ? (DateTime.tryParse(map['end_date'].toString()) ?? DateTime.now().add(const Duration(days: 350)))
-          : DateTime.now().add(const Duration(days: 350)),
-      autoRenew: map['auto_renew'] != false,
-      features: (map['features'] as List<dynamic>?)?.map((e) => e.toString()).toList() ??
-          const [
-            '24x7 Emergency SOS 1-Tap Alerts',
-            'Full RAM AI Voice Assistant Access',
-            '1 Free Monthly Doctor Teleconsultation',
-            'Unlimited Linked Family Members',
-            'Dedicated Health Concierge Support',
-          ],
+          ? (DateTime.tryParse(map['end_date'].toString()) ?? DateTime.now())
+          : DateTime.now(),
+      autoRenew: map['auto_renew'] == true,
+      features: (map['features'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
     );
   }
 

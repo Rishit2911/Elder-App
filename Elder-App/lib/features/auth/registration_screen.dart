@@ -1,13 +1,12 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../core/utils/auth_navigation_helper.dart';
 import '../../core/widgets/custom_button.dart';
 import '../../core/widgets/custom_text_field.dart';
 import '../../core/widgets/role_badge.dart';
 import '../../data/models/user_model.dart';
 import '../../data/services/auth_api_service.dart';
-import '../caregiver/caregiver_dashboard_screen.dart';
-import '../family/family_dashboard_screen.dart';
 import 'face_biometric_screen.dart';
 import 'login_screen.dart';
 
@@ -36,7 +35,9 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
 
   // Role-specific fields
   final TextEditingController _preferredNameController = TextEditingController(text: 'दादाजी');
-  final TextEditingController _ageController = TextEditingController(text: '72');
+  final TextEditingController _dobController = TextEditingController();
+  final TextEditingController _emergencyNotesController = TextEditingController();
+  DateTime? _selectedDateOfBirth;
   final TextEditingController _relationshipController = TextEditingController(text: 'Son');
   final TextEditingController _cityController = TextEditingController(text: 'Delhi NCR');
   final TextEditingController _hourlyRateController = TextEditingController(text: '300');
@@ -61,11 +62,36 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     _passwordController.dispose();
     _confirmPasswordController.dispose();
     _preferredNameController.dispose();
-    _ageController.dispose();
+    _dobController.dispose();
+    _emergencyNotesController.dispose();
     _relationshipController.dispose();
     _cityController.dispose();
     _hourlyRateController.dispose();
     super.dispose();
+  }
+
+  String _formatDate(DateTime dt) {
+    final month = dt.month.toString().padLeft(2, '0');
+    final day = dt.day.toString().padLeft(2, '0');
+    return '${dt.year}-$month-$day';
+  }
+
+  Future<void> _pickDateOfBirth() async {
+    final now = DateTime.now();
+    final initial = _selectedDateOfBirth ?? DateTime(1954, 1, 1);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(1910, 1, 1),
+      lastDate: DateTime(now.year - 18, now.month, now.day),
+      helpText: 'Select Senior Date of Birth',
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _selectedDateOfBirth = picked;
+        _dobController.text = _formatDate(picked);
+      });
+    }
   }
 
   Future<void> _handleRegister() async {
@@ -93,14 +119,16 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     try {
       if (_selectedRole == UserRole.senior) {
         // 1. Register Senior in Database
+        final emergencyNotes = _emergencyNotesController.text.trim();
         await _apiService.registerSenior(
           fullName: name,
           phoneNumber: phone,
           password: password,
           preferredName: _preferredNameController.text.trim(),
           email: email.isNotEmpty ? email : null,
-          age: int.tryParse(_ageController.text.trim()) ?? 70,
+          dateOfBirth: _selectedDateOfBirth != null ? _formatDate(_selectedDateOfBirth!) : null,
           gender: 'other',
+          emergencyNotes: emergencyNotes.isNotEmpty ? emergencyNotes : null,
         );
 
         // 2. Perform background login to acquire token for face biometric enrollment
@@ -165,10 +193,10 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
           ),
         );
 
-        Navigator.pushAndRemoveUntil(
+        await navigateToProtectedDashboard(
           context,
-          MaterialPageRoute(builder: (_) => const FamilyDashboardScreen()),
-          (route) => false,
+          targetRole: UserRole.family,
+          clearStack: true,
         );
       } else if (_selectedRole == UserRole.caregiver) {
         // Register Caretaker / Caregiver
@@ -200,10 +228,10 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
           ),
         );
 
-        Navigator.pushAndRemoveUntil(
+        await navigateToProtectedDashboard(
           context,
-          MaterialPageRoute(builder: (_) => const CaregiverDashboardScreen()),
-          (route) => false,
+          targetRole: UserRole.caregiver,
+          clearStack: true,
         );
       }
     } catch (e) {
@@ -219,46 +247,13 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
           errorStr.contains('Failed host lookup') ||
           errorStr.contains('errno = 111');
 
-      if (isConnectionError) {
-        // Graceful fallback: Never block user evaluation if backend is not actively running
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Backend offline (:8000). Continuing in Local Demo Mode.'),
-            backgroundColor: AppColors.mintGreen,
-            duration: Duration(seconds: 2),
-          ),
-        );
-
-        if (_selectedRole == UserRole.senior) {
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(
-              builder: (_) => FaceBiometricScreen(
-                mode: FaceScreenMode.enroll,
-                identifier: phone,
-                fullName: name,
-              ),
-            ),
-          );
-        } else if (_selectedRole == UserRole.family) {
-          Navigator.pushAndRemoveUntil(
-            context,
-            MaterialPageRoute(builder: (_) => const FamilyDashboardScreen()),
-            (route) => false,
-          );
-        } else {
-          Navigator.pushAndRemoveUntil(
-            context,
-            MaterialPageRoute(builder: (_) => const CaregiverDashboardScreen()),
-            (route) => false,
-          );
-        }
-        return;
-      }
-
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(e.toString().replaceAll('Exception: ', '')),
+          content: Text(
+            isConnectionError
+                ? 'Unable to reach Elderly Seva server. Please check your connection and try again.'
+                : errorStr.replaceAll('Exception: ', ''),
+          ),
           backgroundColor: Colors.redAccent,
           duration: const Duration(seconds: 4),
         ),
@@ -444,14 +439,30 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: CustomTextField(
-                          label: 'Age',
-                          hint: 'e.g. 74',
+                          label: 'Date of Birth',
+                          hint: 'YYYY-MM-DD',
                           prefixIcon: Icons.cake_outlined,
-                          controller: _ageController,
-                          keyboardType: TextInputType.number,
+                          controller: _dobController,
+                          readOnly: true,
+                          onTap: _pickDateOfBirth,
+                          validator: (value) {
+                            if (_selectedRole == UserRole.senior &&
+                                (value == null || value.trim().isEmpty)) {
+                              return 'Please select your date of birth';
+                            }
+                            return null;
+                          },
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 16),
+                  CustomTextField(
+                    label: 'Emergency Notes (Optional)',
+                    hint: 'e.g. Penicillin allergy, pacemaker, diabetes',
+                    prefixIcon: Icons.medical_information_outlined,
+                    controller: _emergencyNotesController,
+                    maxLines: 2,
                   ),
                   const SizedBox(height: 16),
                 ] else if (_selectedRole == UserRole.family) ...[

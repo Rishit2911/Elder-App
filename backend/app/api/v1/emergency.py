@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.permissions import get_current_user_payload
 from app.database.connection import get_db
 from app.models.emergency import EmergencyContact, SOSEvent
+from app.models.family import FamilyRelationship
 from app.models.users import SeniorProfile
 from app.schemas.emergency import SOSEventResponse, SOSResolveRequest, SOSTriggerRequest
 from app.services.activity_service import activity_service
@@ -49,6 +50,35 @@ async def _resolve_senior_id(current_user: dict, db: AsyncSession, senior_id_str
         raise HTTPException(status_code=400, detail="Invalid senior ID")
 
 
+async def _assert_emergency_access(resolved_senior_id: uuid.UUID, current_user: dict, db: AsyncSession) -> None:
+    """Allow access only to the senior owner, active linked family members, or admins."""
+    if current_user.get("role") == "admin":
+        return
+    user_id = uuid.UUID(current_user["sub"])
+    own = (
+        await db.execute(
+            select(SeniorProfile.id).where(
+                SeniorProfile.id == resolved_senior_id,
+                SeniorProfile.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if own is not None:
+        return
+    rel = (
+        await db.execute(
+            select(FamilyRelationship.id).where(
+                FamilyRelationship.senior_id == resolved_senior_id,
+                FamilyRelationship.family_user_id == user_id,
+                FamilyRelationship.status == "active",
+            )
+        )
+    ).scalar_one_or_none()
+    if rel is not None:
+        return
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this senior's emergency data")
+
+
 # ==============================================================================
 # EMERGENCY CONTACTS CRUD
 # ==============================================================================
@@ -64,36 +94,13 @@ async def get_emergency_contacts(
     Seeds default contacts if empty so senior has immediate protection.
     """
     resolved_id = await _resolve_senior_id(current_user, db, senior_id)
+    await _assert_emergency_access(resolved_id, current_user, db)
     stmt = (
         select(EmergencyContact)
         .where(EmergencyContact.senior_id == resolved_id)
         .order_by(EmergencyContact.priority_order, EmergencyContact.created_at)
     )
     contacts = (await db.execute(stmt)).scalars().all()
-
-    # Seed initial emergency contacts if brand new senior
-    if not contacts:
-        defaults = [
-            ("Priya (Daughter)", "+91 98112 23344", "Daughter", 1),
-            ("Dr. Verma (Family Doctor)", "+91 98223 34455", "Doctor", 2),
-            ("Emergency Helpline", "108", "Ambulance", 3),
-        ]
-        created = []
-        for name, phone, rel, prio in defaults:
-            ec = EmergencyContact(
-                senior_id=resolved_id,
-                contact_name=name,
-                phone_number=phone,
-                relationship=rel,
-                priority_order=prio,
-                is_active=True
-            )
-            db.add(ec)
-            created.append(ec)
-        await db.commit()
-        for ec in created:
-            await db.refresh(ec)
-        contacts = created
 
     return {
         "status": "success",
@@ -194,31 +201,12 @@ async def trigger_emergency_sos(
     and initiates family alert broadcast.
     """
     resolved_id = await _resolve_senior_id(current_user, db, senior_id)
+    await _assert_emergency_access(resolved_id, current_user, db)
     now = datetime.now(timezone.utc)
 
-    # Count active contacts to notify (seed defaults if new senior has none configured yet)
+    # Count active configured contacts to notify
     c_stmt = select(EmergencyContact).where(EmergencyContact.senior_id == resolved_id, EmergencyContact.is_active == True)
     contacts = (await db.execute(c_stmt)).scalars().all()
-    if not contacts:
-        defaults = [
-            ("Priya (Daughter)", "+91 98112 23344", "Daughter", 1),
-            ("Dr. Verma (Family Doctor)", "+91 98223 34455", "Doctor", 2),
-            ("Emergency Helpline", "108", "Ambulance", 3),
-        ]
-        created = []
-        for name, phone, rel, prio in defaults:
-            ec = EmergencyContact(
-                senior_id=resolved_id,
-                contact_name=name,
-                phone_number=phone,
-                relationship=rel,
-                priority_order=prio,
-                is_active=True
-            )
-            db.add(ec)
-            created.append(ec)
-        await db.flush()
-        contacts = created
     notified_count = len(contacts)
 
     sos = SOSEvent(
@@ -294,6 +282,8 @@ async def resolve_emergency_sos(
     if not sos:
         raise HTTPException(status_code=404, detail="SOS event not found.")
 
+    await _assert_emergency_access(sos.senior_id, current_user, db)
+
     user_id = uuid.UUID(current_user["sub"])
     now = datetime.now(timezone.utc)
     sos.status = payload.resolution_status
@@ -330,6 +320,7 @@ async def get_sos_history(
     Retrieve past emergency SOS alerts history for the senior.
     """
     resolved_id = await _resolve_senior_id(current_user, db, senior_id)
+    await _assert_emergency_access(resolved_id, current_user, db)
     stmt = (
         select(SOSEvent)
         .where(SOSEvent.senior_id == resolved_id)
