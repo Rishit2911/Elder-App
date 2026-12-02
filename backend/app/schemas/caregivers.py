@@ -153,7 +153,7 @@ class ServiceResponse(BaseModel):
 # ==============================================================================
 
 class BookingCreateRequest(BaseModel):
-    senior_id: uuid.UUID
+    senior_id: Optional[uuid.UUID] = None
     caregiver_id: uuid.UUID
     service_id: uuid.UUID
     booking_type: str = Field("hourly", pattern="^(hourly|daily|weekly|monthly)$")

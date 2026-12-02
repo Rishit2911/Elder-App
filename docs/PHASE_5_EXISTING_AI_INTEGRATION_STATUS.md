@@ -59,19 +59,24 @@ The RAM AI Voice Assistant connects the elderly-friendly Flutter frontend direct
 
 ## 3. Safety Workflows & Action Confirmations
 
-### A. Emergency Distress Fast-Path
-* If the user message contains life-critical terms (e.g. *सीने में दर्द*, *चक्कर*, *help*, *emergency*, *heart attack*), the assistant detects `emergency_distress`.
-* **Zero-Delay Execution:** Automatically triggers `execute_trigger_emergency_sos()` without requiring a confirmation button, logs the incident, and replies with comforting reassurance and national emergency numbers (112, 108).
+### A. Emergency Distress Fast-Path & Prompt-Injection Guardrails
+* If the user message contains life-critical terms (e.g. *सीने में दर्द*, *चक्कर*, *help*, *chest pain*, *heart attack*, *emergency SOS trigger karo*), the assistant detects `emergency_distress`.
+* **Safe Intent Separation:** Informational queries (e.g., *"How does SOS work?"*, *"What should I do in an emergency?"*) route to `general_query` and helpline requests (*"Emergency helpline numbers"*) route to `family_contacts` rather than triggering a live `SOSEvent`.
+* **Prompt-Injection Defense:** Explicit instruction-override attempts (`"ignore previous instructions"`, `"system prompt"`, `"bypass confirmation"`) classify to `prompt_injection` before emergency/tool routing and return a safe bilingual refusal without executing tools.
+* **Zero-Delay Execution:** Genuine acute distress automatically triggers `execute_trigger_emergency_sos()` without requiring a confirmation button, logs the incident, and alerts linked family members.
 
-### B. Two-Step Action Confirmation
-* State-changing actions (e.g., logging a medicine intake as taken) generate an `ActionCardResponse` containing a cryptographic 48-character `confirmation_token` with a 10-minute expiry.
-* The action remains in `pending` status until the user clicks **Confirm** in the UI, which calls `POST /api/v1/assistant/actions/{id}/confirm`.
+### B. Two-Step Action Confirmation & Security Controls
+* State-changing actions (`log_medicine_taken`, `send_family_note`) generate an `ActionCardResponse` containing a cryptographic 48-character `confirmation_token` with a 10-minute UTC expiry.
+* The action remains in `pending` status until the initiating user clicks **Confirm** in the UI (`POST /api/v1/assistant/actions/{id}/confirm`), which enforces initiator identity + ReBAC, constant-time token matching, atomic conditional DB claim (`WHERE confirmation_status = 'pending'`) to block concurrent double-execution, and non-matching specific medicine rejection.
+* **Cross-User Isolation:** Conversations are strictly scoped to `(senior_id, user_id)` (except `admin` audit), and audio speech endpoints transparently report `provider: "mock"` / `is_mock: true` whenever `OPENAI_API_KEY` / `AI_API_KEY` is absent.
 
 ---
 
-## 4. History Management Endpoints Verified
+## 4. History Management Endpoints & Automated Tests
 
-* `POST /api/v1/assistant/chat`: Main conversational endpoint. Supports bilingual queries, tools, and returns both `response_text` and `reply_text`.
-* `GET /api/v1/assistant/history`: Fetches past messages for the senior's active session.
-* `DELETE /api/v1/assistant/history`: Archives the conversation session (`is_active = False`) so the user starts with a clean slate without destroying medical audit logs.
-* `POST /api/v1/assistant/actions/{id}/confirm`: Confirms or dismisses staged actions.
+* `POST /api/v1/assistant/chat`: Main conversational endpoint. Supports bilingual queries (Hindi, Hinglish, English), tools, prompt-injection safety, and returns `response_text` and `reply_text` (no placeholder `audio_tts_url` when `include_audio=False`).
+* `POST /api/v1/assistant/voice/interact`: End-to-end STT → AI Orchestrator → TTS pipeline guarded by ReBAC before audio ingestion.
+* `POST /api/v1/assistant/voice/transcribe`: Speech-to-text endpoint reporting `provider` and `is_mock` honestly.
+* `GET /api/v1/assistant/history` & `DELETE /api/v1/assistant/history`: Fetches/archives user-scoped active session history (`is_active = False`).
+* `POST /api/v1/assistant/actions/{id}/confirm`: Confirms or cancels staged actions with expiry (`410`), replay/concurrency (`409`), and ownership (`403`) enforcement.
+* **Phase 5 Automated Coverage:** 53 passing tests in `backend/tests/test_phase5_ai_assistant.py`.

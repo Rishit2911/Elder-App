@@ -1,14 +1,56 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user_model.dart';
 
+enum SessionRestoreStatus {
+  valid,
+  refreshed,
+  expiredOrInvalid,
+  networkError,
+  noSession,
+}
+
+class SessionExpiredException implements Exception {
+  final String message;
+  SessionExpiredException([this.message = 'Session expired. Please sign in again.']);
+  @override
+  String toString() => message;
+}
+
 class AuthApiService {
   // Singleton pattern
   static final AuthApiService _instance = AuthApiService._internal();
   factory AuthApiService() => _instance;
   AuthApiService._internal();
+
+  http.Client? _client;
+  Future<bool>? _refreshInFlight;
+
+  http.Client get httpClient => _client ??= http.Client();
+
+  @visibleForTesting
+  http.Client? get testHttpClient => _client;
+
+  @visibleForTesting
+  set testHttpClient(http.Client? client) {
+    _client = client;
+  }
+
+  @visibleForTesting
+  void setHttpClient(http.Client? client) {
+    _client = client;
+  }
+
+  /// Platform value constrained to backend devices.platform ('android', 'ios', 'web').
+  static String get currentPlatform {
+    if (kIsWeb) return 'web';
+    if (defaultTargetPlatform == TargetPlatform.iOS) return 'ios';
+    if (defaultTargetPlatform == TargetPlatform.android) return 'android';
+    return 'web';
+  }
 
   /// Base API URL for FastAPI backend
   /// Supports Web, Android Emulator (10.0.2.2), iOS Simulator, and custom build flags
@@ -85,24 +127,168 @@ class AuthApiService {
     }
   }
 
-  /// Restore saved session on app launch
-  Future<bool> restoreSession() async {
+  /// Restore and validate saved session on app launch via /auth/me & /auth/refresh.
+  Future<SessionRestoreStatus> restoreAndVerifySession() async {
+    String? token;
+    String? rToken;
+    String? userJson;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final token = prefs.getString('elderly_access_token');
-      final rToken = prefs.getString('elderly_refresh_token');
-      final userJson = prefs.getString('elderly_user_profile');
+      token = prefs.getString('elderly_access_token');
+      rToken = prefs.getString('elderly_refresh_token');
+      userJson = prefs.getString('elderly_user_profile');
+    } catch (e) {
+      debugPrint('Failed to read persisted session: $e');
+      return SessionRestoreStatus.noSession;
+    }
 
-      if (token != null && rToken != null && userJson != null) {
-        _accessToken = token;
-        _refreshToken = rToken;
-        _currentUser = UserModel.fromJson(jsonDecode(userJson));
+    if (token == null || token.isEmpty || rToken == null || rToken.isEmpty || userJson == null) {
+      return SessionRestoreStatus.noSession;
+    }
+
+    _accessToken = token;
+    _refreshToken = rToken;
+    try {
+      _currentUser = UserModel.fromJson(jsonDecode(userJson) as Map<String, dynamic>);
+    } catch (_) {
+      await clearSession();
+      return SessionRestoreStatus.expiredOrInvalid;
+    }
+
+    try {
+      final meRes = await httpClient
+          .get(
+            Uri.parse('$baseUrl/auth/me'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $_accessToken',
+            },
+          )
+          .timeout(const Duration(seconds: 4));
+
+      if (meRes.statusCode == 200) {
+        try {
+          final decoded = jsonDecode(utf8.decode(meRes.bodyBytes));
+          if (decoded is Map<String, dynamic> && decoded['data'] is Map<String, dynamic>) {
+            _currentUser = UserModel.fromJson(decoded['data'] as Map<String, dynamic>);
+            await setSession(
+              accessToken: _accessToken!,
+              refreshToken: _refreshToken!,
+              user: _currentUser!,
+            );
+          }
+        } catch (_) {}
+        return SessionRestoreStatus.valid;
+      }
+
+      if (meRes.statusCode == 401 || meRes.statusCode == 404) {
+        final refreshed = await refreshAccessToken();
+        if (refreshed) {
+          return SessionRestoreStatus.refreshed;
+        }
+        return _accessToken == null
+            ? SessionRestoreStatus.expiredOrInvalid
+            : SessionRestoreStatus.networkError;
+      }
+
+      if (meRes.statusCode == 403) {
+        await clearSession();
+        return SessionRestoreStatus.expiredOrInvalid;
+      }
+      return SessionRestoreStatus.networkError;
+    } catch (e) {
+      debugPrint('Session validation network notice: $e');
+      // Network unavailable: do not wipe local tokens or falsify server authentication
+      return SessionRestoreStatus.networkError;
+    }
+  }
+
+  /// Backward-compatible bool session check (true ONLY when validated or refreshed).
+  Future<bool> restoreSession() async {
+    final status = await restoreAndVerifySession();
+    return status == SessionRestoreStatus.valid || status == SessionRestoreStatus.refreshed;
+  }
+
+  /// Single-flight mutex-protected refresh rotation preventing concurrent 401 races.
+  Future<bool> refreshAccessToken() async {
+    if (_refreshInFlight != null) {
+      return await _refreshInFlight!;
+    }
+    final future = _performRefresh();
+    _refreshInFlight = future;
+    try {
+      return await future;
+    } finally {
+      _refreshInFlight = null;
+    }
+  }
+
+  Future<bool> _performRefresh() async {
+    if (_refreshToken == null || _refreshToken!.isEmpty) {
+      await clearSession();
+      return false;
+    }
+    try {
+      final res = await httpClient
+          .post(
+            Uri.parse('$baseUrl/auth/refresh'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'refreshToken': _refreshToken,
+              'deviceUuid': 'elder-app-flutter',
+              'platform': currentPlatform,
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+        final data = (decoded['data'] as Map<String, dynamic>?) ?? decoded;
+        final newAccess = data['access_token'] as String;
+        final newRefresh = data['refresh_token'] as String;
+        final userMap = data['user'];
+        final user = userMap is Map<String, dynamic>
+            ? UserModel.fromJson(userMap)
+            : (_currentUser ??
+                UserModel(
+                  id: '',
+                  fullName: 'User',
+                  email: '',
+                  phoneNumber: '',
+                  role: UserRole.senior,
+                ));
+        await setSession(accessToken: newAccess, refreshToken: newRefresh, user: user);
         return true;
       }
+
+      if (res.statusCode == 400 || res.statusCode == 401 || res.statusCode == 403) {
+        await clearSession();
+        return false;
+      }
+      return false;
     } catch (e) {
-      debugPrint('Failed to restore session: $e');
+      debugPrint('Refresh token network error: $e');
+      return false;
     }
-    return false;
+  }
+
+  /// Execute an authenticated HTTP call with single automatic refresh retry on 401.
+  Future<http.Response> sendAuthenticatedRequest(
+    Future<http.Response> Function(Map<String, String> headers) requestFn,
+  ) async {
+    if (_accessToken == null) {
+      await restoreAndVerifySession();
+    }
+    var response = await requestFn(_authHeaders);
+    if (response.statusCode == 401 && _refreshToken != null && _refreshToken!.isNotEmpty) {
+      final ok = await refreshAccessToken();
+      if (ok) {
+        response = await requestFn(_authHeaders);
+      } else if (_accessToken == null) {
+        throw SessionExpiredException();
+      }
+    }
+    return response;
   }
 
   // ===========================================================================
@@ -116,25 +302,35 @@ class AuthApiService {
     required String password,
     String? preferredName,
     String? email,
+    String? dateOfBirth,
     int? age,
     String? gender,
     String? bloodGroup,
+    String? address,
+    String? city,
+    String? postalCode,
+    String? primaryLanguage,
     String? emergencyNotes,
   }) async {
     final uri = Uri.parse('$baseUrl/auth/register/senior');
-    final payload = {
+    final payload = <String, dynamic>{
       'fullName': fullName,
       'phoneNumber': phoneNumber,
       'password': password,
       if (preferredName != null && preferredName.isNotEmpty) 'preferredName': preferredName,
       if (email != null && email.isNotEmpty) 'email': email,
+      if (dateOfBirth != null && dateOfBirth.isNotEmpty) 'dateOfBirth': dateOfBirth,
       if (age != null) 'age': age,
-      if (gender != null) 'gender': gender,
-      if (bloodGroup != null) 'bloodGroup': bloodGroup,
-      if (emergencyNotes != null) 'emergencyNotes': emergencyNotes,
+      if (gender != null && gender.isNotEmpty) 'gender': gender,
+      if (bloodGroup != null && bloodGroup.isNotEmpty) 'bloodGroup': bloodGroup,
+      if (address != null && address.isNotEmpty) 'address': address,
+      if (city != null && city.isNotEmpty) 'city': city,
+      if (postalCode != null && postalCode.isNotEmpty) 'postalCode': postalCode,
+      if (primaryLanguage != null && primaryLanguage.isNotEmpty) 'primaryLanguage': primaryLanguage,
+      if (emergencyNotes != null && emergencyNotes.isNotEmpty) 'emergencyNotes': emergencyNotes,
     };
 
-    final response = await http.post(
+    final response = await httpClient.post(
       uri,
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode(payload),
@@ -162,7 +358,7 @@ class AuthApiService {
       if (alternatePhone != null && alternatePhone.isNotEmpty) 'alternatePhone': alternatePhone,
     };
 
-    final response = await http.post(
+    final response = await httpClient.post(
       uri,
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode(payload),
@@ -194,7 +390,7 @@ class AuthApiService {
       if (bio != null && bio.isNotEmpty) 'bio': bio,
     };
 
-    final response = await http.post(
+    final response = await httpClient.post(
       uri,
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode(payload),
@@ -219,9 +415,10 @@ class AuthApiService {
       'password': password,
       'role': role.name,
       'deviceUuid': 'elder-app-flutter',
+      'platform': currentPlatform,
     };
 
-    final response = await http.post(
+    final response = await httpClient.post(
       uri,
       headers: {'Content-Type': 'application/json'},
       body: jsonEncode(payload),
@@ -248,6 +445,10 @@ class AuthApiService {
   // 3. BIOMETRIC FACE AUTHENTICATION ENDPOINTS (Senior Citizen)
   // ===========================================================================
 
+  Future<http.StreamedResponse> _sendMultipart(http.MultipartRequest request) {
+    return _client != null ? _client!.send(request) : request.send();
+  }
+
   /// Senior Face Enrollment
   Future<Map<String, dynamic>> enrollSeniorFace({
     required String token,
@@ -266,7 +467,7 @@ class AuthApiService {
       ),
     );
 
-    final streamedResponse = await request.send();
+    final streamedResponse = await _sendMultipart(request);
     final response = await http.Response.fromStream(streamedResponse);
     return _handleResponse(response);
   }
@@ -291,7 +492,7 @@ class AuthApiService {
       ),
     );
 
-    final streamedResponse = await request.send();
+    final streamedResponse = await _sendMultipart(request);
     final response = await http.Response.fromStream(streamedResponse);
     final resData = _handleResponse(response);
     final data = resData['data'] as Map<String, dynamic>;
@@ -332,7 +533,7 @@ class AuthApiService {
       ),
     );
 
-    final streamedResponse = await request.send();
+    final streamedResponse = await _sendMultipart(request);
     final response = await http.Response.fromStream(streamedResponse);
     final resData = _handleResponse(response);
     final data = resData['data'] as Map<String, dynamic>;
@@ -355,18 +556,24 @@ class AuthApiService {
   Future<void> recordConsent({
     required String consentType,
     bool isGranted = true,
+    String? token,
   }) async {
-    if (_accessToken == null) return;
+    final activeToken = token ?? _accessToken;
+    if (activeToken == null) return;
     final uri = Uri.parse('$baseUrl/auth/consent');
-    await http.post(
+    final response = await httpClient.post(
       uri,
-      headers: _authHeaders,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $activeToken',
+      },
       body: jsonEncode({
         'consentType': consentType,
         'consentVersion': '1.0',
         'isGranted': isGranted,
       }),
     );
+    _handleResponse(response);
   }
 
   /// Logout
@@ -374,7 +581,7 @@ class AuthApiService {
     if (_accessToken != null && _refreshToken != null) {
       try {
         final uri = Uri.parse('$baseUrl/auth/logout');
-        await http.post(
+        await httpClient.post(
           uri,
           headers: _authHeaders,
           body: jsonEncode({'refreshToken': _refreshToken}),

@@ -96,7 +96,7 @@ async def test_phase4_end_to_end_marketplace_and_doctor_directory_workflow():
             verification_status="under_review",
             is_available_for_hire=False,
             service_city="Jaipur",
-            service_area="Vaishali Nagar",
+            service_area=f"Vaishali Nagar {uid_cg.hex[:6]}",
             languages="Hindi, English"
         )
         db.add(cg_prof)
@@ -149,7 +149,7 @@ async def test_phase4_end_to_end_marketplace_and_doctor_directory_workflow():
 
         # Step 5: Discovery Search
         search_res, total = await CaregiverService.search_caregivers(
-            db, CaregiverSearchQuery(city="Jaipur", min_rating=0.0, max_hourly_rate=400.0)
+            db, CaregiverSearchQuery(city="Jaipur", locality=cg_prof.service_area, min_rating=0.0, max_hourly_rate=400.0)
         )
         assert total >= 1
         found_cg = [c for c in search_res if c.id == cg_prof.id]
@@ -243,7 +243,7 @@ async def test_phase4_end_to_end_marketplace_and_doctor_directory_workflow():
             rating_average=4.9,
             clinic_address="Sector 5, Malviya Nagar, Jaipur",
             clinic_city="Jaipur",
-            clinic_locality="Malviya Nagar",
+            clinic_locality=f"Malviya Nagar {uid_doc.hex[:6]}",
             contact_phone="+91 98290 55443",
             available_days="Mon,Wed,Fri",
             available_hours="10:00 - 13:00, 17:00 - 19:30",
@@ -253,7 +253,7 @@ async def test_phase4_end_to_end_marketplace_and_doctor_directory_workflow():
         await db.flush()
 
         docs, doc_total = await DoctorDirectoryService.search_doctors(
-            db, DoctorSearchQuery(city="Jaipur", specialization="Geriatric")
+            db, DoctorSearchQuery(city="Jaipur", locality=doc_prof.clinic_locality, specialization="Geriatric")
         )
         assert doc_total >= 1
         found_doc = [d for d in docs if d.id == doc_prof.id]

@@ -3,6 +3,7 @@ import uuid
 import secrets
 from datetime import datetime, date, timezone, timedelta
 from typing import Any, Dict, List, Optional
+from fastapi import HTTPException
 from sqlalchemy import select, and_, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -15,7 +16,7 @@ from app.models.healthcare import (
 )
 from app.models.emergency import EmergencyContact, SOSEvent
 from app.models.caregivers import Booking, Service
-from app.models.family import FamilyRelationship
+from app.models.family import FamilyNote, FamilyRelationship
 from app.services.activity_service import activity_service
 from app.services.fcm_service import FCMService
 
@@ -128,6 +129,23 @@ AI_TOOL_DEFINITIONS = [
                     }
                 },
                 "required": ["medicine_name"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_family_note",
+            "description": "Share a personal check-in note or message with linked family members. Requires user confirmation.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message_text": {
+                        "type": "string",
+                        "description": "The message content to send to family members"
+                    }
+                },
+                "required": ["message_text"]
             }
         }
     },
@@ -296,9 +314,11 @@ async def execute_get_upcoming_bookings(
 ) -> Dict[str, Any]:
     """Retrieve upcoming caregiver visits and service bookings."""
     try:
-        await check_senior_rebac_access(senior_id, "caregivers", "view_only", user, db)
-    except Exception:
-        pass
+        await check_senior_rebac_access(senior_id, "caregiver_bookings", "view_only", user, db)
+    except HTTPException as e:
+        return {"error": f"Permission denied: {e.detail}"}
+    except Exception as e:
+        return {"error": f"Permission denied: {str(e)}"}
 
     stmt = (
         select(Booking, Service, CaregiverProfile)
@@ -373,6 +393,12 @@ async def execute_get_family_contacts(
     senior_id: uuid.UUID
 ) -> Dict[str, Any]:
     """Retrieve registered emergency contacts and linked family members."""
+    try:
+        await check_senior_rebac_access(senior_id, "health_records", "view_only", user, db)
+    except HTTPException as e:
+        return {"error": f"Permission denied: {e.detail}"}
+    except Exception as e:
+        return {"error": f"Permission denied: {str(e)}"}
     # 1. Emergency Contacts table
     stmt = (
         select(EmergencyContact)
@@ -522,22 +548,31 @@ async def execute_confirmed_action(
     """
     user_name = get_user_display_name(user)
     if action_name == "log_medicine_taken":
-        medicine_name = parameters.get("medicine_name", "Prescribed Medicine")
+        medicine_name = (parameters.get("medicine_name") or "Scheduled Medicine").strip()
         notes = parameters.get("notes", "Recorded via AI Assistant")
 
-        # Find medicine and schedule
-        med_stmt = (
-            select(Medicine)
-            .where(
-                Medicine.senior_id == senior_id,
-                Medicine.is_active == True,
-                Medicine.name.ilike(f"%{medicine_name}%")
-            )
-            .options(selectinload(Medicine.schedules))
-        )
-        med = (await db.execute(med_stmt)).scalars().first()
+        generic_names = {"", "scheduled medicine", "prescribed medicine", "medicine", "dawai", "dawa", "tablet", "pill"}
+        is_generic = medicine_name.lower() in generic_names
 
-        if not med:
+        # Find matching active medicine
+        med = None
+        if not is_generic:
+            med_stmt = (
+                select(Medicine)
+                .where(
+                    Medicine.senior_id == senior_id,
+                    Medicine.is_active == True,
+                    Medicine.name.ilike(f"%{medicine_name}%")
+                )
+                .options(selectinload(Medicine.schedules))
+            )
+            med = (await db.execute(med_stmt)).scalars().first()
+            if not med:
+                return {
+                    "success": False,
+                    "error": f"No active prescription found matching '{medicine_name}'."
+                }
+        else:
             any_med_stmt = (
                 select(Medicine)
                 .where(Medicine.senior_id == senior_id, Medicine.is_active == True)
@@ -551,13 +586,30 @@ async def execute_confirmed_action(
                 "error": f"No active prescription or schedule found for '{medicine_name}'."
             }
 
-        schedule = med.schedules[0]
         now = datetime.now(timezone.utc)
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+        # Prefer first unlogged schedule for today when multiple doses exist
+        schedule = med.schedules[0]
+        if len(med.schedules) > 1:
+            schedule_ids = [s.id for s in med.schedules]
+            today_logs_stmt = select(MedicineLog.schedule_id).where(
+                MedicineLog.senior_id == senior_id,
+                MedicineLog.schedule_id.in_(schedule_ids),
+                MedicineLog.logged_at >= today_start,
+                MedicineLog.status == "taken",
+            )
+            taken_ids = set((await db.execute(today_logs_stmt)).scalars().all())
+            for cand in med.schedules:
+                if cand.id not in taken_ids:
+                    schedule = cand
+                    break
 
         log = MedicineLog(
             schedule_id=schedule.id,
             senior_id=senior_id,
             scheduled_timestamp=now,
+            logged_at=now,
             status="taken",
             acknowledged_by_user_id=user.id,
             notes=notes
@@ -588,6 +640,61 @@ async def execute_confirmed_action(
             "log_id": str(log.id),
             "medicine_name": med.name,
             "remaining_quantity": med.remaining_quantity
+        }
+
+    elif action_name == "send_family_note":
+        note_text = (parameters.get("message_text") or "").strip()
+        if not note_text:
+            return {
+                "success": False,
+                "error": "Message text cannot be empty."
+            }
+
+        note = FamilyNote(
+            senior_id=senior_id,
+            author_user_id=user.id,
+            author_name=user_name,
+            author_role=user.role.replace("_", " ").title(),
+            content=note_text[:1000],
+            color_code="#DBEAFE",
+            is_pinned=False
+        )
+        db.add(note)
+
+        await activity_service.log_activity(
+            db=db,
+            senior_id=senior_id,
+            event_type="family_note_sent",
+            event_title="Family Note Sent via Assistant",
+            description=note_text[:200],
+            actor_user_id=user.id,
+            actor_name=user_name,
+            metadata={"note_id": str(note.id)}
+        )
+
+        try:
+            rel_stmt = select(FamilyRelationship.family_user_id).where(
+                FamilyRelationship.senior_id == senior_id,
+                FamilyRelationship.status == "active"
+            )
+            family_user_ids = (await db.execute(rel_stmt)).scalars().all()
+            for fuid in family_user_ids:
+                await fcm_service.send_to_user(
+                    db=db,
+                    user_id=fuid,
+                    title=f"Message from {user_name}",
+                    body=note_text[:200],
+                    data={"event": "family_note", "senior_id": str(senior_id), "note_id": str(note.id)}
+                )
+        except Exception as ex:
+            logger.warning(f"Failed to notify family for note {note.id}: {ex}")
+
+        await db.commit()
+        await db.refresh(note)
+        return {
+            "success": True,
+            "message": "Your message has been shared with your family members.",
+            "note_id": str(note.id)
         }
 
     elif action_name == "trigger_emergency_sos":

@@ -1,15 +1,15 @@
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 from fastapi import HTTPException, status
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.permissions import check_senior_rebac_access
+from app.core.permissions import check_senior_rebac_access, resolve_user_identity
 from app.models.caregivers import Booking
 from app.models.payments import Payment
-from app.models.users import CaregiverProfile
+from app.models.users import CaregiverProfile, SeniorProfile, User
 from app.schemas.payments import PaymentConfirmRequest, PaymentCreateRequest
 from app.services.activity_service import activity_service
 
@@ -35,15 +35,20 @@ class PaymentService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
 
         # Authorization: senior themselves, authorized family member, or admin
-        user_role = current_user.get("role")
-        user_id = uuid.UUID(current_user["sub"])
+        user_id, user_role = resolve_user_identity(current_user)
         if user_role == "senior":
             if booking.senior_id != user_id and booking.booked_by_user_id != user_id:
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this booking")
+                await check_senior_rebac_access(
+                    senior_id=booking.senior_id,
+                    module="caregiver_bookings",
+                    required_level="view_only",
+                    user=current_user,
+                    db=db
+                )
         elif user_role == "family":
             await check_senior_rebac_access(
                 senior_id=booking.senior_id,
-                module="caregiver_booking",
+                module="caregiver_bookings",
                 required_level="view_only",
                 user=current_user,
                 db=db
@@ -104,8 +109,7 @@ class PaymentService:
             bk_stmt = select(Booking).where(Booking.id == payment.booking_id)
             booking = (await db.execute(bk_stmt)).scalars().first()
 
-        user_role = current_user.get("role")
-        user_id = uuid.UUID(current_user["sub"])
+        user_id, user_role = resolve_user_identity(current_user)
 
         # Caregiver assigned to booking or Admin can confirm cash settlement
         is_assigned_caregiver = False
@@ -149,20 +153,45 @@ class PaymentService:
     async def get_payment_by_id(
         db: AsyncSession,
         payment_id: uuid.UUID,
-        current_user: dict
+        current_user: Union[User, dict]
     ) -> Payment:
         stmt = select(Payment).where(Payment.id == payment_id)
         payment = (await db.execute(stmt)).scalars().first()
         if not payment:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment not found")
+        user_id, user_role = resolve_user_identity(current_user)
+        if user_role != "admin" and payment.user_id != user_id:
+            if payment.booking_id:
+                bk = (await db.execute(select(Booking).where(Booking.id == payment.booking_id))).scalars().first()
+                is_cg = False
+                if bk and user_role == "caregiver":
+                    cg = (await db.execute(select(CaregiverProfile).where(CaregiverProfile.user_id == user_id))).scalars().first()
+                    is_cg = bool(cg and cg.id == bk.caregiver_id)
+                if not is_cg:
+                    if bk:
+                        await check_senior_rebac_access(bk.senior_id, "caregiver_bookings", "view_only", current_user, db)
+                    else:
+                        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+            else:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
         return payment
 
     @staticmethod
     async def list_booking_payments(
         db: AsyncSession,
         booking_id: uuid.UUID,
-        current_user: dict
+        current_user: Union[User, dict]
     ) -> List[Payment]:
+        bk = (await db.execute(select(Booking).where(Booking.id == booking_id))).scalars().first()
+        if not bk:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+        user_id, user_role = resolve_user_identity(current_user)
+        if user_role == "caregiver":
+            cg = (await db.execute(select(CaregiverProfile).where(CaregiverProfile.user_id == user_id))).scalars().first()
+            if not cg or cg.id != bk.caregiver_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+        elif user_role != "admin" and bk.booked_by_user_id != user_id:
+            await check_senior_rebac_access(bk.senior_id, "caregiver_bookings", "view_only", current_user, db)
         stmt = (
             select(Payment)
             .where(Payment.booking_id == booking_id)

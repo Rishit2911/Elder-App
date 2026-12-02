@@ -1,4 +1,5 @@
 import os
+import secrets
 import uuid
 import logging
 from datetime import datetime, timezone
@@ -9,7 +10,7 @@ from fastapi import (
     Query, UploadFile, status, Body
 )
 from fastapi.responses import FileResponse
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -87,9 +88,9 @@ async def chat_with_assistant(
         )
         response.audio_url = audio_url
 
-    # Populate legacy compatibility aliases
+    # Populate legacy compatibility aliases without hardcoded fake URLs
     response.reply_text = response.response_text
-    response.audio_tts_url = response.audio_url or "https://api.seniorcare.health/audio/tts/response-cache.mp3"
+    response.audio_tts_url = response.audio_url
     if response.detected_intent in ("check_medicines", "medicine_schedule_query"):
         response.detected_intent = "medicine_schedule_query"
 
@@ -116,10 +117,13 @@ async def voice_assistant_interact(
 ):
     """
     End-to-end voice interaction pipeline for elder care:
-    1. Transcribes incoming speech (Hindi / English / Hinglish).
-    2. Runs AI Assistant with safety and tool execution.
-    3. Synthesizes warm, clear spoken audio response.
+    1. Verifies ReBAC permission before reading/transcribing audio.
+    2. Transcribes incoming speech (Hindi / English / Hinglish).
+    3. Runs AI Assistant with safety and tool execution.
+    4. Synthesizes warm, clear spoken audio response.
     """
+    await check_senior_rebac_access(senior_id, "health_records", "view_only", current_user, db)
+
     file_bytes = await audio_file.read()
     speech_service.validate_audio_file(audio_file.filename, len(file_bytes))
 
@@ -190,7 +194,9 @@ async def transcribe_speech_only(
     return TranscriptionResponse(
         transcription=res.get("transcription", ""),
         detected_language=res.get("detected_language", "hi"),
-        confidence=res.get("confidence", 1.0)
+        confidence=res.get("confidence", 1.0),
+        provider=res.get("provider"),
+        is_mock=res.get("is_mock"),
     )
 
 
@@ -222,29 +228,40 @@ async def confirm_staged_action(
             detail="Staged action record not found."
         )
 
-    # Verify token
-    if action_log.confirmation_token != payload.confirmation_token:
+    # Authorization check first: only the initiating user (or admin) may confirm/cancel
+    if action_log.initiating_user_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to confirm or cancel this action."
+        )
+
+    # Verify token (constant-time comparison)
+    if not secrets.compare_digest(action_log.confirmation_token or "", payload.confirmation_token):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid confirmation token."
         )
 
-    # Check status
+    # Check status (one-time use / replay protection)
     if action_log.confirmation_status != "pending":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Action has already been {action_log.confirmation_status}."
         )
 
-    # Check expiration
+    # Check expiration (normalize naive datetimes if any)
     now = datetime.now(timezone.utc)
-    if action_log.expires_at and action_log.expires_at < now:
-        action_log.confirmation_status = "expired"
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_410_GONE,
-            detail="Confirmation token has expired. Please initiate the request again."
-        )
+    if action_log.expires_at:
+        expires_at = action_log.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at < now:
+            action_log.confirmation_status = "expired"
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="Confirmation token has expired. Please initiate the request again."
+            )
 
     # Handle cancellation
     if payload.decision == "cancel":
@@ -259,17 +276,34 @@ async def confirm_staged_action(
             executed_at=now
         )
 
-    # Handle confirmation execution
-    try:
-        # Check permissions for state change
-        await check_senior_rebac_access(
-            senior_id=action_log.senior_id,
-            module="medicines",
-            required_level="view_only",
-            user=current_user,
-            db=db
+    # Verify ReBAC permissions before claiming/executing state-changing action
+    required_module = "medicines" if action_log.action_name == "log_medicine_taken" else "health_records"
+    await check_senior_rebac_access(
+        senior_id=action_log.senior_id,
+        module=required_module,
+        required_level="view_only",
+        user=current_user,
+        db=db
+    )
+
+    # Atomic conditional status claim prevents concurrent double-execution replay
+    claim_stmt = (
+        update(AIActionLog)
+        .where(
+            AIActionLog.id == action_id,
+            AIActionLog.confirmation_status == "pending",
+        )
+        .values(confirmation_status="confirmed")
+    )
+    claim_res = await db.execute(claim_stmt)
+    if getattr(claim_res, "rowcount", None) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Action has already been processed."
         )
 
+    # Handle confirmation execution
+    try:
         exec_res = await execute_confirmed_action(
             db=db,
             user=current_user,
@@ -297,6 +331,8 @@ async def confirm_staged_action(
             error_message=action_log.error_message,
             executed_at=action_log.executed_at
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         action_log.confirmation_status = "failed"
         action_log.error_message = str(exc)
@@ -324,13 +360,17 @@ async def list_conversations(
     """Lists past AI conversational sessions for the specified senior."""
     await check_senior_rebac_access(senior_id, "health_records", "view_only", current_user, db)
 
+    filters = [AIConversation.senior_id == senior_id]
+    if current_user.role != "admin":
+        filters.append(AIConversation.user_id == current_user.id)
+
     stmt = (
         select(
             AIConversation,
             func.count(AIMessage.id).label("message_count")
         )
         .outerjoin(AIMessage, AIMessage.conversation_id == AIConversation.id)
-        .where(AIConversation.senior_id == senior_id)
+        .where(*filters)
         .group_by(AIConversation.id)
         .order_by(AIConversation.updated_at.desc())
     )
@@ -376,6 +416,11 @@ async def get_conversation_history(
         )
 
     await check_senior_rebac_access(conv.senior_id, "health_records", "view_only", current_user, db)
+    if conv.user_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to view this conversation session."
+        )
 
     messages = [
         MessageResponse(
@@ -422,6 +467,11 @@ async def delete_conversation(
         )
 
     await check_senior_rebac_access(conv.senior_id, "health_records", "view_only", current_user, db)
+    if conv.user_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to view this conversation session."
+        )
 
     await db.delete(conv)
     await db.commit()
@@ -453,9 +503,31 @@ async def get_chat_history(
 
     await check_senior_rebac_access(target_senior_id, "health_records", "view_only", current_user, db)
 
+    filters = [
+        AIConversation.senior_id == target_senior_id,
+        AIConversation.user_id == current_user.id,
+        AIConversation.is_active == True,
+    ]
+    if session_id:
+        try:
+            session_uuid = uuid.UUID(session_id)
+            owner_check = (
+                await db.execute(select(AIConversation).where(AIConversation.id == session_uuid))
+            ).scalars().first()
+            if owner_check and owner_check.user_id != current_user.id and getattr(current_user, "role", None) != "admin":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You are not authorized to view this conversation session.",
+                )
+            filters.append(AIConversation.id == session_uuid)
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
     stmt = (
         select(AIConversation)
-        .where(AIConversation.senior_id == target_senior_id, AIConversation.is_active == True)
+        .where(*filters)
         .order_by(AIConversation.updated_at.desc())
         .options(selectinload(AIConversation.messages))
     )
@@ -491,12 +563,14 @@ async def get_chat_history(
     summary="Clear conversation history for senior (Flutter compatibility)"
 )
 async def clear_chat_history(
+    senior_id: Optional[uuid.UUID] = Query(None),
+    session_id: Optional[str] = Query(None),
     payload: Optional[ClearHistoryRequest] = Body(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """Archives/clears active conversations so a fresh session is started."""
-    target_senior_id = payload.senior_id if payload else None
+    target_senior_id = (payload.senior_id if payload and payload.senior_id else senior_id)
     if not target_senior_id:
         if getattr(current_user, "senior_profile", None) and getattr(current_user.senior_profile, "id", None):
             target_senior_id = current_user.senior_profile.id
@@ -505,16 +579,46 @@ async def clear_chat_history(
 
     await check_senior_rebac_access(target_senior_id, "health_records", "view_only", current_user, db)
 
-    stmt = select(AIConversation).where(
+    target_session_id = (payload.session_id if payload and payload.session_id else session_id)
+    filters = [
         AIConversation.senior_id == target_senior_id,
-        AIConversation.is_active == True
+        AIConversation.user_id == current_user.id,
+        AIConversation.is_active == True,
+    ]
+    if target_session_id:
+        try:
+            session_uuid = uuid.UUID(target_session_id)
+            owner_check = (
+                await db.execute(select(AIConversation).where(AIConversation.id == session_uuid))
+            ).scalars().first()
+            if owner_check and owner_check.user_id != current_user.id and getattr(current_user, "role", None) != "admin":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You are not authorized to delete this conversation session.",
+                )
+            filters.append(AIConversation.id == session_uuid)
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    stmt = (
+        select(AIConversation)
+        .where(*filters)
+        .options(selectinload(AIConversation.messages))
     )
     convs = (await db.execute(stmt)).scalars().all()
+    deleted_count = 0
     for c in convs:
+        deleted_count += len(getattr(c, "messages", []) or [])
         c.is_active = False
 
     await db.commit()
-    return {"success": True, "message": "Conversation history cleared."}
+    return {
+        "success": True,
+        "deleted_count": deleted_count,
+        "message": "Conversation history cleared.",
+    }
 
 
 # ==============================================================================

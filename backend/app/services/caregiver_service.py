@@ -220,7 +220,7 @@ class CaregiverService:
         if not file_bytes:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Verification file cannot be empty")
         if len(file_bytes) > 10 * 1024 * 1024:
-            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="File exceeds 10MB limit")
+            raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="File exceeds 10MB limit")
 
         # Validate magic bytes
         is_pdf = file_bytes.startswith(b"%PDF")

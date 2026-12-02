@@ -1,18 +1,26 @@
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../data/models/sos_contact_model.dart';
 import '../../data/services/health_api_service.dart';
 
 class EmergencySosScreen extends StatefulWidget {
-  const EmergencySosScreen({super.key});
+  final HealthApiService? apiService;
+  final Future<Position> Function()? locationProvider;
+
+  const EmergencySosScreen({
+    super.key,
+    this.apiService,
+    this.locationProvider,
+  });
 
   @override
   State<EmergencySosScreen> createState() => _EmergencySosScreenState();
 }
 
 class _EmergencySosScreenState extends State<EmergencySosScreen> {
-  final HealthApiService _apiService = HealthApiService();
+  late final HealthApiService _apiService;
 
   List<SOSContactModel> _contacts = [];
   List<Map<String, dynamic>> _sosHistory = [];
@@ -21,11 +29,85 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
   String? _activeSosEventId;
   int _alertedContactsCount = 0;
   bool isSirenActive = false;
+  Position? _currentPosition;
+  String? _locationError;
+  bool _isLocating = false;
 
   @override
   void initState() {
     super.initState();
+    _apiService = widget.apiService ?? HealthApiService();
     _loadData();
+  }
+
+  Future<Position?> _resolveLiveLocation() async {
+    if (mounted) {
+      setState(() {
+        _isLocating = true;
+        _locationError = null;
+      });
+    }
+
+    try {
+      if (widget.locationProvider != null) {
+        final pos = await widget.locationProvider!();
+        if (mounted) {
+          setState(() {
+            _currentPosition = pos;
+            _isLocating = false;
+          });
+        }
+        return pos;
+      }
+
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        if (mounted) {
+          setState(() {
+            _locationError = 'GPS is disabled. Please enable Location Services to share your live coordinates.';
+            _isLocating = false;
+          });
+        }
+        return null;
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (mounted) {
+          setState(() {
+            _locationError = permission == LocationPermission.deniedForever
+                ? 'Location permission permanently denied. Please enable it in device settings.'
+                : 'Location permission denied. Please grant location access for SOS.';
+            _isLocating = false;
+          });
+        }
+        return null;
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+      ).timeout(const Duration(seconds: 8));
+
+      if (mounted) {
+        setState(() {
+          _currentPosition = pos;
+          _isLocating = false;
+        });
+      }
+      return pos;
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _locationError = 'Unable to acquire live GPS location ($e).';
+          _isLocating = false;
+        });
+      }
+      return null;
+    }
   }
 
   Future<void> _loadData() async {
@@ -33,23 +115,45 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
     try {
       final contacts = await _apiService.fetchEmergencyContacts();
       final history = await _apiService.fetchSOSHistory().catchError((_) => <Map<String, dynamic>>[]);
-      setState(() {
-        _contacts = contacts;
-        _sosHistory = history;
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _contacts = contacts;
+          _sosHistory = history;
+          _isLoading = false;
+        });
+      }
     } catch (e) {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
+    await _resolveLiveLocation();
   }
 
   Future<void> _triggerEmergencyDispatch() async {
     setState(() => _isLoading = true);
     try {
+      final pos = _currentPosition ?? await _resolveLiveLocation();
+      if (pos == null) {
+        if (mounted) {
+          setState(() => _isLoading = false);
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                _locationError ?? 'Live GPS coordinates are required to dispatch SOS. Please enable location access.',
+              ),
+              backgroundColor: Colors.red,
+              duration: const Duration(seconds: 5),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
+        }
+        return;
+      }
+
       final res = await _apiService.triggerSOS(
-        latitude: 28.5355,
-        longitude: 77.3910,
-        approximateAddress: '42 Lotus Villa, Palm Avenue, Sec 5',
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        approximateAddress:
+            'GPS (${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)})',
       );
 
       final history = await _apiService.fetchSOSHistory().catchError((_) => <Map<String, dynamic>>[]);
@@ -470,11 +574,11 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                             child: Icon(Icons.location_on_rounded, color: AppColors.coralRed),
                           ),
                           const SizedBox(width: 14),
-                          const Expanded(
+                          Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
+                                const Text(
                                   'Current Recorded Location',
                                   style: TextStyle(
                                     fontSize: 12,
@@ -482,32 +586,33 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                                     color: AppColors.textSecondary,
                                   ),
                                 ),
-                                SizedBox(height: 2),
+                                const SizedBox(height: 2),
                                 Text(
-                                  '42 Lotus Villa, Palm Avenue, Sec 5',
-                                  style: TextStyle(
+                                  _currentPosition != null
+                                      ? 'Live GPS Location Ready'
+                                      : (_isLocating ? 'Acquiring live GPS...' : 'GPS Location Unavailable'),
+                                  style: const TextStyle(
                                     fontSize: 14,
                                     fontWeight: FontWeight.w800,
                                     color: AppColors.navy,
                                   ),
                                 ),
                                 Text(
-                                  '28.5355° N, 77.3910° E (Accuracy: High)',
-                                  style: TextStyle(fontSize: 11, color: AppColors.textLight),
+                                  _currentPosition != null
+                                      ? '${_currentPosition!.latitude.toStringAsFixed(4)}, ${_currentPosition!.longitude.toStringAsFixed(4)} (Accuracy: ±${_currentPosition!.accuracy.toStringAsFixed(0)}m)'
+                                      : (_locationError ?? 'Tap refresh to fetch device GPS coordinates'),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: _locationError != null ? AppColors.coralRed : AppColors.textLight,
+                                  ),
                                 ),
                               ],
                             ),
                           ),
                           IconButton(
-                            icon: const Icon(Icons.share_location_rounded, color: AppColors.primaryBlue),
-                            onPressed: () {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Live GPS coordinates copied & dispatched.'),
-                                  behavior: SnackBarBehavior.floating,
-                                ),
-                              );
-                            },
+                            tooltip: 'Refresh GPS location',
+                            icon: const Icon(Icons.my_location_rounded, color: AppColors.primaryBlue),
+                            onPressed: _resolveLiveLocation,
                           ),
                         ],
                       ),

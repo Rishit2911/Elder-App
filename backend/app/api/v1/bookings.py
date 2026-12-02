@@ -3,8 +3,9 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.permissions import get_current_user_payload, require_roles
+from app.core.permissions import get_current_user_payload, require_roles, resolve_user_identity
 from app.database.connection import get_db
+from app.models.users import User
 from app.schemas.caregivers import (
     BookingActionRequest, BookingCreateRequest, BookingRescheduleRequest,
     BookingResponse, BookingStatusHistoryResponse, CaregiverVisitReportResponse,
@@ -74,14 +75,14 @@ async def get_booking_details(
 @router.post("/{booking_id}/accept", response_model=BookingResponse)
 async def accept_booking(
     booking_id: uuid.UUID,
-    current_user: dict = Depends(require_roles(["caregiver", "admin"])),
+    current_user: User = Depends(require_roles(["caregiver", "admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Caregiver accepts a requested booking shift.
     Transitions status: requested -> confirmed.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     return await booking_service.accept_booking(db, booking_id, user_id)
 
 
@@ -89,14 +90,14 @@ async def accept_booking(
 async def reject_booking(
     booking_id: uuid.UUID,
     payload: Optional[BookingActionRequest] = None,
-    current_user: dict = Depends(require_roles(["caregiver", "admin"])),
+    current_user: User = Depends(require_roles(["caregiver", "admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Caregiver declines a requested booking shift with an optional reason.
     Transitions status: requested -> rejected.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     reason = payload.reason if payload else None
     return await booking_service.reject_booking(db, booking_id, user_id, reason)
 
@@ -156,14 +157,14 @@ async def get_booking_status_history(
 async def caregiver_check_in(
     booking_id: uuid.UUID,
     payload: Optional[VisitCheckInRequest] = None,
-    current_user: dict = Depends(require_roles(["caregiver", "admin"])),
+    current_user: User = Depends(require_roles(["caregiver", "admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Caregiver arrives on-site and checks in.
     Transitions status: confirmed -> in_progress.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     return await visit_report_service.check_in(db, booking_id, user_id, payload)
 
 
@@ -171,7 +172,7 @@ async def caregiver_check_in(
 async def submit_visit_report(
     booking_id: uuid.UUID,
     payload: VisitReportCreateRequest,
-    current_user: dict = Depends(require_roles(["caregiver", "admin"])),
+    current_user: User = Depends(require_roles(["caregiver", "admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -179,7 +180,7 @@ async def submit_visit_report(
     activities performed, mood observations, and notes.
     Transitions status: in_progress -> completed.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     return await visit_report_service.submit_visit_report(db, booking_id, user_id, payload)
 
 

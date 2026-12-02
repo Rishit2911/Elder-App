@@ -13,6 +13,8 @@ class ChatMessageModel {
   final String? intent;
   final String? audioTtsUrl;
   final bool isSpeaking;
+  final Map<String, dynamic>? actionCard;
+  final bool actionHandled;
 
   const ChatMessageModel({
     required this.id,
@@ -23,6 +25,8 @@ class ChatMessageModel {
     this.intent,
     this.audioTtsUrl,
     this.isSpeaking = false,
+    this.actionCard,
+    this.actionHandled = false,
   });
 
   ChatMessageModel copyWith({
@@ -34,6 +38,8 @@ class ChatMessageModel {
     String? intent,
     String? audioTtsUrl,
     bool? isSpeaking,
+    Map<String, dynamic>? actionCard,
+    bool? actionHandled,
   }) {
     return ChatMessageModel(
       id: id ?? this.id,
@@ -44,6 +50,8 @@ class ChatMessageModel {
       intent: intent ?? this.intent,
       audioTtsUrl: audioTtsUrl ?? this.audioTtsUrl,
       isSpeaking: isSpeaking ?? this.isSpeaking,
+      actionCard: actionCard ?? this.actionCard,
+      actionHandled: actionHandled ?? this.actionHandled,
     );
   }
 

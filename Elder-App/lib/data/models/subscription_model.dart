@@ -60,22 +60,22 @@ class SubscriptionPlanModel {
     );
   }
 
-  /// Default standard care plans aligned with database schema (database/schema.sql)
+  /// Authoritative fallback plans aligned with backend _CATALOG & PostgreSQL subscription_plans
   static List<SubscriptionPlanModel> get defaultPlans => const [
         SubscriptionPlanModel(
           id: 'plan-basic',
           planCode: 'basic_monthly',
-          name: 'Silver Care Plan',
-          tagline: 'Essential senior health monitoring & emergency coverage',
-          description: 'Perfect for independent seniors needing health tracking and emergency protection.',
-          monthlyPriceInr: 499.0,
-          yearlyPriceInr: 4990.0,
+          name: 'Basic Care',
+          tagline: 'Essential senior healthcare companion',
+          description: 'Essential senior healthcare companion',
+          monthlyPriceInr: 999.0,
+          yearlyPriceInr: 9990.0,
           features: [
-            '24x7 Emergency SOS 1-Tap Alerts',
-            'Full RAM AI Voice Assistant Access',
-            'Medication Reminders & Adherence Tracking',
-            'Up to 2 Linked Family Members',
-            'Vital Signs Logging & History',
+            '24x7 Emergency SOS Alert',
+            'Medicine Reminders & Adherence Tracking',
+            'Bilingual RAM AI Health Assistant',
+            'Doctor Clinic Directory & Family Doctor Info',
+            'Emergency Contact Notification',
           ],
           isPopular: false,
           badge: 'Essential',
@@ -83,18 +83,19 @@ class SubscriptionPlanModel {
         SubscriptionPlanModel(
           id: 'plan-family',
           planCode: 'family_monthly',
-          name: 'Gold Care Plan',
-          tagline: 'Comprehensive family concierge & verified doctor care',
-          description: 'Most popular plan for seniors and families seeking peace of mind.',
-          monthlyPriceInr: 999.0,
-          yearlyPriceInr: 9990.0,
+          name: 'Family Care',
+          tagline: 'Complete family-connected geriatric care',
+          description: 'Complete family-connected geriatric care',
+          monthlyPriceInr: 1999.0,
+          yearlyPriceInr: 19990.0,
           features: [
-            'All Silver Care Features Included',
-            '1 Free Monthly Doctor Teleconsultation',
-            'Unlimited Linked Family Members',
-            'Priority Emergency Ambulance Dispatch',
-            'Dedicated Health Concierge Support',
-            'Weekly Senior Health Reports via WhatsApp',
+            'Everything in Basic Care',
+            'Unlimited Family Member Linking',
+            'Real-time Family Health Monitoring Dashboard',
+            'Encrypted Health Vault & Prescription Archive',
+            'Verified Caregiver Marketplace Access',
+            'Doctor Clinic Directory & Hours',
+            'Priority SOS Family Notifications',
           ],
           isPopular: true,
           badge: 'Most Popular',
@@ -102,18 +103,18 @@ class SubscriptionPlanModel {
         SubscriptionPlanModel(
           id: 'plan-premium',
           planCode: 'premium_monthly',
-          name: 'Platinum Concierge',
-          tagline: 'Full-service geriatric care with dedicated nurse visits',
-          description: 'End-to-end luxury care management for chronic care and elderly assistance.',
-          monthlyPriceInr: 1999.0,
-          yearlyPriceInr: 19990.0,
+          name: 'Premium Care',
+          tagline: 'Comprehensive geriatric care & support',
+          description: 'Comprehensive geriatric care & support',
+          monthlyPriceInr: 3499.0,
+          yearlyPriceInr: 34990.0,
           features: [
-            'All Gold Care Features Included',
-            'Monthly In-Person Nurse Vital Checkup',
-            'Unlimited Doctor Teleconsultations',
-            'Guaranteed 15-Minute Emergency Response',
-            'Automated Fall Detection Integration',
-            'Direct Access to Senior Care Manager',
+            'Everything in Family Care',
+            'Priority Caregiver Matching & Scheduling',
+            'Unlimited RAM AI Assistant Conversations',
+            'Dedicated Emergency Helpline Guidance',
+            'Visit Reports & Vitals Trend History',
+            'Multi-Device Family Dashboard Sync',
           ],
           isPopular: false,
           badge: 'VIP Care',
@@ -147,6 +148,22 @@ class UserSubscriptionModel {
     this.features = const [],
   });
 
+  factory UserSubscriptionModel.empty({String userId = ''}) {
+    final now = DateTime.now();
+    return UserSubscriptionModel(
+      id: '',
+      userId: userId,
+      planCode: '',
+      planName: 'No Active Plan',
+      priceInr: 0.0,
+      status: 'none',
+      startDate: now,
+      endDate: now,
+      autoRenew: false,
+      features: const [],
+    );
+  }
+
   bool get isActive => status.toLowerCase() == 'active';
   bool get isTrial => status.toLowerCase() == 'trial';
   bool get isExpired => status.toLowerCase() == 'expired';
@@ -158,28 +175,25 @@ class UserSubscriptionModel {
   }
 
   factory UserSubscriptionModel.fromMap(Map<String, dynamic> map) {
+    final statusStr = map['status']?.toString() ?? 'none';
+    final bool hasNoPlan = statusStr == 'none' ||
+        (map['is_active'] == false && map['plan_code'] == null);
     return UserSubscriptionModel(
       id: map['id']?.toString() ?? '',
       userId: map['user_id']?.toString() ?? '',
-      planCode: map['plan_code']?.toString() ?? 'family_monthly',
-      planName: map['plan_name']?.toString() ?? 'Gold Care Plan',
-      priceInr: (map['price_inr'] as num?)?.toDouble() ?? 999.0,
-      status: map['status']?.toString() ?? 'active',
+      planCode: map['plan_code']?.toString() ?? (hasNoPlan ? 'none' : 'family_monthly'),
+      planName: map['plan_name']?.toString() ?? (hasNoPlan ? 'No Active Plan' : 'SeniorCare Plan'),
+      priceInr: (map['price_inr'] as num?)?.toDouble() ?? 0.0,
+      status: statusStr,
       startDate: map['start_date'] != null
           ? (DateTime.tryParse(map['start_date'].toString()) ?? DateTime.now())
-          : DateTime.now().subtract(const Duration(days: 15)),
+          : DateTime.now(),
       endDate: map['end_date'] != null
-          ? (DateTime.tryParse(map['end_date'].toString()) ?? DateTime.now().add(const Duration(days: 350)))
-          : DateTime.now().add(const Duration(days: 350)),
-      autoRenew: map['auto_renew'] != false,
+          ? (DateTime.tryParse(map['end_date'].toString()) ?? DateTime.now())
+          : DateTime.now(),
+      autoRenew: map['auto_renew'] == true,
       features: (map['features'] as List<dynamic>?)?.map((e) => e.toString()).toList() ??
-          const [
-            '24x7 Emergency SOS 1-Tap Alerts',
-            'Full RAM AI Voice Assistant Access',
-            '1 Free Monthly Doctor Teleconsultation',
-            'Unlimited Linked Family Members',
-            'Dedicated Health Concierge Support',
-          ],
+          const [],
     );
   }
 
@@ -202,18 +216,18 @@ class UserSubscriptionModel {
         id: 'sub-active-8831',
         userId: 'usr-dadaji-001',
         planCode: 'family_monthly',
-        planName: 'Gold Care Membership',
-        priceInr: 999.0,
+        planName: 'Family Care',
+        priceInr: 1999.0,
         status: 'active',
         startDate: DateTime.now().subtract(const Duration(days: 20)),
         endDate: DateTime.now().add(const Duration(days: 345)),
         autoRenew: true,
         features: const [
-          '24x7 Emergency SOS 1-Tap Alerts',
-          'Full RAM AI Voice Assistant Access',
-          '1 Free Monthly Doctor Teleconsultation',
+          '24x7 Emergency SOS Alerts',
+          'Bilingual RAM AI Health Assistant',
+          'Doctor Clinic Directory & Family Doctor Info',
           'Unlimited Linked Family Members',
-          'Dedicated Health Concierge Support',
+          'Encrypted Health Vault & Prescription Archive',
         ],
       );
 }
@@ -295,9 +309,9 @@ class PaymentTransactionModel {
           id: 'pay-tx-1002',
           orderId: 'order_RZP_7718231',
           paymentId: 'pay_RZP_6619234',
-          amountInr: 450.0,
+          amountInr: 999.0,
           currency: 'INR',
-          purpose: 'Doctor Teleconsultation Consultation Fee',
+          purpose: 'Basic Care Membership Renewal',
           gatewayProvider: 'razorpay',
           status: 'captured',
           receiptUrl: 'https://api.seniorcare.health/receipts/inv-2026-002.pdf',

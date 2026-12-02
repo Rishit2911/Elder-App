@@ -5,6 +5,7 @@ import '../../../core/widgets/circular_sos_button.dart';
 import '../../../core/widgets/custom_button.dart';
 import '../../../data/repositories/app_mock_data.dart';
 import '../../../data/services/api_service.dart';
+import '../../../data/services/auth_api_service.dart';
 
 class BookCaregiverScreen extends StatefulWidget {
   const BookCaregiverScreen({super.key});
@@ -15,9 +16,41 @@ class BookCaregiverScreen extends StatefulWidget {
 
 class _BookCaregiverScreenState extends State<BookCaregiverScreen> {
   final ApiService _api = ApiService();
+  final AuthApiService _auth = AuthApiService();
   String _selectedCareType = 'Daily Living & Mobility';
   String _selectedDuration = '4 Hours / Day';
   final TextEditingController _specialNotesController = TextEditingController();
+
+  List<Map<String, dynamic>> _liveCaregivers = [];
+  List<Map<String, dynamic>> _liveServices = [];
+  int _selectedCaregiverIndex = 0;
+  bool _isSubmitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMarketplaceData();
+  }
+
+  Future<void> _loadMarketplaceData() async {
+    try {
+      final cgRes = await _api.searchCaregivers();
+      final cgList = cgRes['caregivers'];
+      final svcList = await _api.getServices();
+      if (!mounted) return;
+      setState(() {
+        if (cgList is List && cgList.isNotEmpty) {
+          _liveCaregivers = cgList.whereType<Map<String, dynamic>>().toList();
+        }
+        if (svcList.isNotEmpty) {
+          _liveServices = svcList.whereType<Map<String, dynamic>>().toList();
+          if (_liveServices.first['title'] != null) {
+            _selectedCareType = _liveServices.first['title'].toString();
+          }
+        }
+      });
+    } catch (_) {}
+  }
 
   final List<String> careTypes = [
     'Daily Living & Mobility',
@@ -41,19 +74,65 @@ class _BookCaregiverScreenState extends State<BookCaregiverScreen> {
   }
 
   Future<void> _submitCareRequest() async {
-    // Fire real booking request to backend
-    try {
-      await _api.createCaregiverBooking(
-        seniorId: '056dd8f0-8fb6-47e7-871c-b1fafc6e2a89',
-        caregiverId: '22941ebf-e704-42ae-83da-16e575ad8818',
-        serviceType: _selectedCareType,
-        startDate: DateTime.now().toIso8601String(),
-        endDate: DateTime.now().add(const Duration(days: 7)).toIso8601String(),
-        instructions: _specialNotesController.text,
+    setState(() => _isSubmitting = true);
+    bool synced = false;
+    String? bookingRef;
+    String? errorMsg;
+
+    final hours = _selectedDuration.startsWith('2 Hours')
+        ? 2
+        : _selectedDuration.startsWith('8 Hours')
+            ? 8
+            : _selectedDuration.startsWith('24')
+                ? 24
+                : 4;
+    final startDt = DateTime.now().toUtc().add(const Duration(hours: 2));
+    final endDt = startDt.add(Duration(hours: hours));
+
+    final seniorId = _auth.currentUser?.id ?? '';
+    final cgId = _liveCaregivers.isNotEmpty
+        ? _liveCaregivers[_selectedCaregiverIndex]['id']?.toString() ?? ''
+        : '';
+    String svcId = '';
+    if (_liveServices.isNotEmpty) {
+      final matched = _liveServices.firstWhere(
+        (s) => s['title']?.toString() == _selectedCareType,
+        orElse: () => _liveServices.first,
       );
-    } catch (_) {}
+      svcId = matched['id']?.toString() ?? '';
+    }
+
+    if (seniorId.isNotEmpty && cgId.isNotEmpty && svcId.isNotEmpty) {
+      try {
+        final res = await _api.createCaregiverBooking(
+          seniorId: seniorId,
+          caregiverId: cgId,
+          serviceId: svcId,
+          startDatetime: startDt.toIso8601String(),
+          endDatetime: endDt.toIso8601String(),
+          specialInstructions: _specialNotesController.text.trim(),
+        );
+        synced = true;
+        bookingRef = res['id']?.toString();
+      } catch (e) {
+        errorMsg = e.toString().replaceFirst('Exception: ', '');
+      }
+    } else {
+      errorMsg = 'Please sign in and wait for caregiver & service catalog to load.';
+    }
 
     if (!mounted) return;
+    setState(() => _isSubmitting = false);
+    if (!synced) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not create booking: ${errorMsg ?? 'Unknown error'}'),
+          backgroundColor: AppColors.coralRed,
+        ),
+      );
+      return;
+    }
+
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -62,7 +141,7 @@ class _BookCaregiverScreenState extends State<BookCaregiverScreen> {
           children: [
             const Icon(Icons.volunteer_activism_rounded, color: AppColors.primaryBlue),
             const SizedBox(width: 10),
-            const Text('Request Submitted', style: AppTextStyles.titleMedium),
+            const Text('Booking Requested', style: AppTextStyles.titleMedium),
           ],
         ),
         content: Column(
@@ -70,15 +149,20 @@ class _BookCaregiverScreenState extends State<BookCaregiverScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Your care request has been routed to Seva Care Agency coordinator.',
+              'Your caregiver booking has been created and dispatched.',
               style: AppTextStyles.bodyMedium,
             ),
             const SizedBox(height: 10),
             Text('Care Type: $_selectedCareType', style: const TextStyle(fontWeight: FontWeight.w700)),
             Text('Duration: $_selectedDuration', style: const TextStyle(fontWeight: FontWeight.w700)),
+            const Text('Settlement: Cash / Pay-After-Service', style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.mintGreen)),
+            if (bookingRef != null) ...[
+              const SizedBox(height: 4),
+              Text('Booking Ref: ${bookingRef.substring(0, bookingRef.length >= 8 ? 8 : bookingRef.length)}...', style: const TextStyle(fontSize: 12, color: AppColors.primaryBlue)),
+            ],
             const SizedBox(height: 12),
             const Text(
-              'Agency manager will call your family contact within 30 minutes to confirm caregiver matching.\n\n[Backend: POST /api/v1/caregivers/bookings]',
+              'Caregiver verification & slot lock confirmed via backend marketplace.',
               style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
             ),
           ],
@@ -361,6 +445,7 @@ class _BookCaregiverScreenState extends State<BookCaregiverScreen> {
                 CustomButton(
                   label: 'Request Caregiver Matching',
                   icon: Icons.send_rounded,
+                  isLoading: _isSubmitting,
                   height: 56,
                   borderRadius: 18,
                   onPressed: _submitCareRequest,

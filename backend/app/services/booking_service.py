@@ -1,12 +1,12 @@
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Union
 from fastapi import HTTPException, status
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.permissions import check_senior_rebac_access
+from app.core.permissions import check_senior_rebac_access, resolve_user_identity
 from app.models.caregivers import Booking, BookingStatusHistory, Service
 from app.models.users import CaregiverProfile, SeniorProfile, User
 from app.schemas.caregivers import BookingActionRequest, BookingCreateRequest, BookingRescheduleRequest
@@ -23,15 +23,43 @@ class BookingService:
     async def create_booking(
         db: AsyncSession,
         payload: BookingCreateRequest,
-        current_user: dict
+        current_user: Union[User, dict]
     ) -> Booking:
-        user_id = uuid.UUID(current_user["sub"])
-        user_role = current_user.get("role", "")
+        user_id, user_role = resolve_user_identity(current_user)
 
-        # 1. Authorize: Senior self-booking or Family with ReBAC
+        # 1. Resolve canonical SeniorProfile.id (accepting SeniorProfile.id, User.id, or omitted self)
+        if payload.senior_id is None:
+            if user_role == "senior":
+                sp_stmt = select(SeniorProfile).where(SeniorProfile.user_id == user_id)
+                senior_profile = (await db.execute(sp_stmt)).scalars().first()
+            elif user_role in ("family", "family_member"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="senior_id is required when a family member creates a booking"
+                )
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only senior citizens or authorized family members can create bookings"
+                )
+        else:
+            sp_stmt = select(SeniorProfile).where(
+                (SeniorProfile.id == payload.senior_id) | (SeniorProfile.user_id == payload.senior_id)
+            )
+            senior_profile = (await db.execute(sp_stmt)).scalars().first()
+
+        if not senior_profile:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Senior profile not found"
+            )
+
+        canonical_senior_id = senior_profile.id
+
+        # 2. Authorize: Senior self-booking or Family with ReBAC
         await check_senior_rebac_access(
-            senior_id=payload.senior_id,
-            module="caregiver_booking",
+            senior_id=canonical_senior_id,
+            module="caregiver_bookings",
             required_level="full_management",
             user=current_user,
             db=db
@@ -87,7 +115,7 @@ class BookingService:
         total_amount = round(total_hours * rate, 2)
 
         booking = Booking(
-            senior_id=payload.senior_id,
+            senior_id=canonical_senior_id,
             booked_by_user_id=user_id,
             caregiver_id=payload.caregiver_id,
             service_id=payload.service_id,
@@ -118,7 +146,7 @@ class BookingService:
         # Activity log entry for the senior
         await activity_service.log_activity(
             db=db,
-            senior_id=payload.senior_id,
+            senior_id=canonical_senior_id,
             event_type="caregiver_booked",
             event_title=f"Caregiver Booking Requested ({service.title})",
             description=f"Requested {caregiver.full_name} for {payload.start_datetime.strftime('%d %b %Y, %I:%M %p')}",
@@ -285,7 +313,7 @@ class BookingService:
         is_booker = booking.booked_by_user_id == user_id
 
         if not (is_booker or is_assigned_caregiver or user_role == "admin"):
-            await check_senior_rebac_access(booking.senior_id, "caregiver_booking", "full_management", current_user, db)
+            await check_senior_rebac_access(booking.senior_id, "caregiver_bookings", "full_management", current_user, db)
 
         if booking.status not in ("requested", "confirmed"):
             raise HTTPException(
@@ -349,7 +377,7 @@ class BookingService:
 
         # Must be booker, senior, or family with ReBAC
         if booking.booked_by_user_id != user_id:
-            await check_senior_rebac_access(booking.senior_id, "caregiver_booking", "full_management", current_user, db)
+            await check_senior_rebac_access(booking.senior_id, "caregiver_bookings", "full_management", current_user, db)
 
         if booking.status not in ("requested", "confirmed"):
             raise HTTPException(
@@ -431,7 +459,7 @@ class BookingService:
         if booking.booked_by_user_id == user_id:
             return booking
 
-        await check_senior_rebac_access(booking.senior_id, "caregiver_booking", "view_only", current_user, db)
+        await check_senior_rebac_access(booking.senior_id, "caregiver_bookings", "view_only", current_user, db)
         return booking
 
     @staticmethod

@@ -198,7 +198,7 @@ class VisitReportService:
             return report
 
         # Senior or Family with ReBAC
-        await check_senior_rebac_access(report.senior_id, "caregiver_booking", "view_only", current_user, db)
+        await check_senior_rebac_access(report.senior_id, "caregiver_bookings", "view_only", current_user, db)
         return report
 
 

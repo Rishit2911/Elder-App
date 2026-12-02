@@ -6,7 +6,7 @@ class WebCameraHelper {
 
   Future<bool> initializeCamera() async => false;
 
-  List<int>? captureSnapshot() => null;
+  Future<List<int>?> captureSnapshot() async => null;
 
   Widget buildPreview() => const SizedBox.shrink();
 

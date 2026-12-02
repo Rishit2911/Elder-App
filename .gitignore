@@ -25,6 +25,12 @@ backend/.venv/
 .idea/
 *.swp
 *.swo
+.tmp/
+# Local database backups and personal database records
+database/*.pgdump
+database/*.backup
+database/*_dump.sql
+
 
 # Local Database Backups
 *.sql

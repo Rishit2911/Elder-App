@@ -38,6 +38,7 @@ class MedicineSkipRequest(BaseModel):
 
 
 class HealthRecordCreateRequest(BaseModel):
+    senior_id: Optional[UUID] = None
     title: str = Field(..., min_length=3, max_length=200)
     record_type: str = Field(..., pattern="^(vitals|lab_test|doctor_summary|discharge_summary|vaccination)$")
     recorded_at: datetime
@@ -45,6 +46,23 @@ class HealthRecordCreateRequest(BaseModel):
     vital_bp_diastolic: Optional[int] = Field(None, ge=30, le=160)
     vital_heart_rate: Optional[int] = Field(None, ge=30, le=220)
     vital_blood_glucose: Optional[float] = Field(None, ge=20, le=600)
+    vital_oxygen_saturation: Optional[float] = Field(None, ge=50, le=100)
+    vital_temperature: Optional[float] = Field(None, ge=90, le=115)
+    document_s3_key: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class HealthRecordUpdateRequest(BaseModel):
+    title: Optional[str] = Field(None, min_length=3, max_length=200)
+    record_type: Optional[str] = Field(None, pattern="^(vitals|lab_test|doctor_summary|discharge_summary|vaccination)$")
+    recorded_at: Optional[datetime] = None
+    vital_bp_systolic: Optional[int] = Field(None, ge=50, le=260)
+    vital_bp_diastolic: Optional[int] = Field(None, ge=30, le=160)
+    vital_heart_rate: Optional[int] = Field(None, ge=30, le=220)
+    vital_blood_glucose: Optional[float] = Field(None, ge=20, le=600)
+    vital_oxygen_saturation: Optional[float] = Field(None, ge=50, le=100)
+    vital_temperature: Optional[float] = Field(None, ge=90, le=115)
+    document_s3_key: Optional[str] = None
     notes: Optional[str] = None
 
 

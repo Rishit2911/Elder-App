@@ -58,15 +58,18 @@ class UserModel {
 
   factory UserModel.fromJson(Map<String, dynamic> json) {
     final roleStr = (json['role'] as String? ?? 'senior').toLowerCase();
+    final mappedRole = roleStr == 'family_member'
+        ? UserRole.family
+        : UserRole.values.firstWhere(
+            (r) => r.name == roleStr,
+            orElse: () => UserRole.senior,
+          );
     return UserModel(
       id: (json['id'] ?? json['userId'] ?? '').toString(),
       fullName: (json['fullName'] ?? json['full_name'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
       phoneNumber: (json['phoneNumber'] ?? json['phone_number'] ?? '').toString(),
-      role: UserRole.values.firstWhere(
-        (r) => r.name == roleStr,
-        orElse: () => UserRole.senior,
-      ),
+      role: mappedRole,
       profilePhoto: json['profilePhoto'] as String? ?? json['profile_picture_url'] as String?,
       preferredLanguage: json['preferredLanguage'] as String? ?? 'English / हिंदी',
     );

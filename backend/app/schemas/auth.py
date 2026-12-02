@@ -45,6 +45,7 @@ class SeniorRegisterRequest(BaseModel):
     city: Optional[str] = "Delhi"
     postal_code: Optional[str] = Field("110001", alias="postalCode")
     primary_language: str = Field("hi", alias="primaryLanguage")
+    emergency_notes: Optional[str] = Field(None, alias="emergencyNotes")
     assisted_by_user_id: Optional[UUID] = Field(None, alias="assistedByUserId")
 
     @field_validator("phone_number")
@@ -104,7 +105,12 @@ class LoginRequest(BaseModel):
     password: str
     role: Optional[str] = None
     device_uuid: Optional[str] = Field("default-web-device", alias="deviceUuid")
-    platform: Optional[str] = "android"
+    platform: str = Field("android", pattern="^(android|ios|web)$")
+
+    @field_validator("platform", mode="before")
+    @classmethod
+    def normalize_platform(cls, v: Optional[str]) -> str:
+        return (v or "android").strip().lower()
 
 
 class TokenResponse(BaseModel):
@@ -120,6 +126,12 @@ class RefreshTokenRequest(BaseModel):
 
     refresh_token: str = Field(..., alias="refreshToken")
     device_uuid: Optional[str] = Field("default-web-device", alias="deviceUuid")
+    platform: Optional[str] = Field(None, pattern="^(android|ios|web)$")
+
+    @field_validator("platform", mode="before")
+    @classmethod
+    def normalize_refresh_platform(cls, v: Optional[str]) -> Optional[str]:
+        return v.strip().lower() if isinstance(v, str) and v.strip() else None
 
 
 class LogoutRequest(BaseModel):

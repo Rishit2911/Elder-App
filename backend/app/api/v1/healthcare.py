@@ -5,25 +5,27 @@ from datetime import date, datetime, time, timezone
 from typing import Optional, List
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import select, desc
+from sqlalchemy import select, desc, func
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.permissions import check_senior_rebac_access, get_current_user_payload
+from app.core.permissions import check_senior_rebac_access, get_current_user_payload, resolve_user_identity
 from app.database.connection import get_db
+from app.models.caregivers import Booking
+from app.models.communication import Notification
 from app.models.family import FamilyRelationship
 from app.models.healthcare import (
     HealthRecord, Prescription, Medicine, MedicineSchedule, MedicineLog,
     HealthDocumentRecord, SeniorAllergyCondition
 )
-from app.models.users import SeniorProfile
+from app.models.users import CaregiverProfile, SeniorProfile
 from app.services.document_parser_service import document_parser_service
 from app.services.storage_service import (
     storage_service, StorageError, StorageFileNotFoundError, StorageDecryptionError
 )
 from app.services.activity_service import activity_service
 from app.schemas.healthcare import (
-    DashboardSummaryResponse, HealthRecordCreateRequest,
+    DashboardSummaryResponse, HealthRecordCreateRequest, HealthRecordUpdateRequest,
     MedicineCreateRequest, MedicineLogRequest, MedicineSkipRequest
 )
 
@@ -82,30 +84,123 @@ async def get_dashboard_summary(
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Supplies real-time aggregated data for Person 1's Flutter HomeDashboard:
-    Senior greeting, profile image, next upcoming medicine, and vital stats.
+    Supplies real-time aggregated data from PostgreSQL for the Senior HomeDashboard.
     """
     resolved_id = await _resolve_senior_id(senior_id, current_user, db)
     await check_senior_rebac_access(resolved_id, module="health_records", required_level="view_only", user=current_user, db=db)
 
+    sp = (await db.execute(select(SeniorProfile).where(SeniorProfile.id == resolved_id))).scalars().first()
+    senior_name = sp.full_name if sp else "Senior Citizen"
+    preferred_name = (sp.preferred_name if sp and sp.preferred_name else "दादाजी")
+    profile_image_url = sp.profile_picture_url if sp else None
+
+    # 1. Next upcoming active medicine schedule (excluding already taken today)
+    med_stmt = (
+        select(Medicine)
+        .options(selectinload(Medicine.schedules))
+        .where(Medicine.senior_id == resolved_id, Medicine.is_active == True)
+        .order_by(Medicine.created_at.asc())
+    )
+    medicines = (await db.execute(med_stmt)).scalars().all()
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    taken_sched_ids = set(
+        (await db.execute(
+            select(MedicineLog.schedule_id).where(
+                MedicineLog.senior_id == resolved_id,
+                MedicineLog.logged_at >= today_start,
+                MedicineLog.status == "taken",
+            )
+        )).scalars().all()
+    )
+
+    scheduled_candidates = []
+    for med in medicines:
+        for sched in med.schedules:
+            scheduled_candidates.append((
+                sched.id in taken_sched_ids,
+                sched.time_of_day,
+                med,
+                sched,
+            ))
+    scheduled_candidates.sort(key=lambda item: (item[0], item[1]))
+    next_medicine = None
+    if scheduled_candidates:
+        _, sched_time, med, sched = scheduled_candidates[0]
+        next_medicine = {
+            "medicine_id": str(med.id),
+            "name": f"{med.name} {med.dosage_strength}".strip(),
+            "time": sched_time.strftime("%H:%M:%S"),
+            "meal_relation": med.meal_relation,
+            "dose": f"{float(sched.dose_quantity):g} {med.form}",
+            "taken_today": sched.id in taken_sched_ids,
+        }
+
+    # 2. Latest vital HealthRecord
+    latest_rec = (await db.execute(
+        select(HealthRecord)
+        .where(HealthRecord.senior_id == resolved_id)
+        .order_by(HealthRecord.recorded_at.desc())
+        .limit(1)
+    )).scalars().first()
+    recent_vitals = None
+    if latest_rec:
+        bp_str = (
+            f"{latest_rec.vital_bp_systolic}/{latest_rec.vital_bp_diastolic} mmHg"
+            if latest_rec.vital_bp_systolic is not None and latest_rec.vital_bp_diastolic is not None
+            else None
+        )
+        glucose_str = (
+            f"{float(latest_rec.vital_blood_glucose):g} mg/dL"
+            if latest_rec.vital_blood_glucose is not None
+            else None
+        )
+        recent_vitals = {
+            "id": str(latest_rec.id),
+            "title": latest_rec.title,
+            "blood_pressure": bp_str,
+            "blood_glucose": glucose_str,
+            "heart_rate": latest_rec.vital_heart_rate,
+            "spo2": float(latest_rec.vital_oxygen_saturation) if latest_rec.vital_oxygen_saturation is not None else None,
+            "recorded_at": latest_rec.recorded_at.isoformat(),
+        }
+
+    # 3. Latest active booking status
+    caregiver_status = "No active booking for today"
+    booking_row = (await db.execute(
+        select(Booking, CaregiverProfile)
+        .join(CaregiverProfile, CaregiverProfile.id == Booking.caregiver_id)
+        .where(
+            Booking.senior_id == resolved_id,
+            Booking.status.in_(["requested", "confirmed", "in_progress"]),
+        )
+        .order_by(Booking.start_datetime.asc())
+        .limit(1)
+    )).first()
+    if booking_row:
+        bk, cg = booking_row
+        caregiver_status = f"{bk.status.replace('_', ' ').title()} visit with {cg.full_name}"
+
+    # 4. Unread notifications count
+    unread_count = 0
+    if sp:
+        unread_count = int(
+            (await db.execute(
+                select(func.count(Notification.id)).where(
+                    Notification.user_id == sp.user_id,
+                    Notification.is_read == False,
+                )
+            )).scalar() or 0
+        )
+
     return {
-        "senior_name": "Ramesh Sharma",
-        "greeting": "नमस्ते दादाजी",
+        "senior_name": senior_name,
+        "greeting": f"नमस्ते {preferred_name}",
         "subtitle": "Take care and stay healthy!",
-        "profile_image_url": "assets/images/dadaji_profile.png",
-        "next_medicine": {
-            "name": "Metformin 500mg",
-            "time": "14:00:00",
-            "meal_relation": "after_meal",
-            "dose": "1 tablet"
-        },
-        "recent_vitals": {
-            "blood_pressure": "120/80 mmHg",
-            "blood_glucose": "112 mg/dL",
-            "recorded_at": "2026-11-06T08:00:00Z"
-        },
-        "caregiver_status": "No active booking for today",
-        "unread_notifications_count": 2
+        "profile_image_url": profile_image_url,
+        "next_medicine": next_medicine,
+        "recent_vitals": recent_vitals,
+        "caregiver_status": caregiver_status,
+        "unread_notifications_count": unread_count,
     }
 
 
@@ -128,70 +223,6 @@ async def get_senior_medicines(
         .order_by(Medicine.created_at)
     )
     medicines = (await db.execute(stmt)).scalars().all()
-
-    # Seed default elderly medicines into PostgreSQL if senior has none yet
-    if not medicines:
-        seeds = [
-            {
-                "name": "Amlodipine",
-                "dosage_strength": "5 mg",
-                "form": "tablet",
-                "meal_relation": "after_breakfast",
-                "color_code": "#2563EB",
-                "remaining_quantity": 18,
-                "total_quantity": 30,
-                "instructions": "Take 1 tablet after breakfast with water",
-                "schedules": [{"time": time(8, 0, 0), "dose": 1.0}]
-            },
-            {
-                "name": "Metformin",
-                "dosage_strength": "500 mg",
-                "form": "tablet",
-                "meal_relation": "after_lunch",
-                "color_code": "#059669",
-                "remaining_quantity": 6,
-                "total_quantity": 30,
-                "instructions": "Take with lunch to reduce stomach upset",
-                "schedules": [{"time": time(13, 30, 0), "dose": 1.0}]
-            },
-            {
-                "name": "Vitamin D3",
-                "dosage_strength": "60,000 IU",
-                "form": "capsule",
-                "meal_relation": "after_dinner",
-                "color_code": "#D97706",
-                "remaining_quantity": 24,
-                "total_quantity": 30,
-                "instructions": "Take once weekly at bedtime with warm milk",
-                "schedules": [{"time": time(21, 0, 0), "dose": 1.0}]
-            }
-        ]
-        for s in seeds:
-            m = Medicine(
-                senior_id=resolved_id,
-                name=s["name"],
-                dosage_strength=s["dosage_strength"],
-                form=s["form"],
-                meal_relation=s["meal_relation"],
-                color_code=s["color_code"],
-                remaining_quantity=s["remaining_quantity"],
-                total_quantity=s["total_quantity"],
-                start_date=date.today(),
-                instructions=s["instructions"],
-                is_active=True
-            )
-            db.add(m)
-            await db.flush()
-            for sc in s["schedules"]:
-                ms = MedicineSchedule(
-                    medicine_id=m.id,
-                    time_of_day=sc["time"],
-                    dose_quantity=sc["dose"],
-                    reminder_lead_minutes=10
-                )
-                db.add(ms)
-        await db.commit()
-        medicines = (await db.execute(stmt)).scalars().all()
 
     now = datetime.now(timezone.utc)
     today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
@@ -699,32 +730,56 @@ async def log_medicine_adherence(
     }
 
 
+def _serialize_health_record(r: HealthRecord) -> dict:
+    return {
+        "id": str(r.id),
+        "senior_id": str(r.senior_id),
+        "title": r.title,
+        "record_type": r.record_type,
+        "recorded_at": r.recorded_at.isoformat(),
+        "recorded_by_user_id": str(r.recorded_by_user_id),
+        "vital_bp_systolic": r.vital_bp_systolic,
+        "vital_bp_diastolic": r.vital_bp_diastolic,
+        "vital_heart_rate": r.vital_heart_rate,
+        "vital_blood_glucose": float(r.vital_blood_glucose) if r.vital_blood_glucose is not None else None,
+        "vital_oxygen_saturation": float(r.vital_oxygen_saturation) if r.vital_oxygen_saturation is not None else None,
+        "vital_temperature": float(r.vital_temperature) if r.vital_temperature is not None else None,
+        "bp_systolic": r.vital_bp_systolic,
+        "bp_diastolic": r.vital_bp_diastolic,
+        "glucose": float(r.vital_blood_glucose) if r.vital_blood_glucose is not None else None,
+        "heart_rate": r.vital_heart_rate,
+        "document_s3_key": r.document_s3_key,
+        "notes": r.notes,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    }
+
+
 @router.get("/seniors/{senior_id}/records")
 async def get_health_records(
     senior_id: str,
-    record_type: str = Query("vitals"),
+    record_type: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
     current_user: dict = Depends(get_current_user_payload),
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Retrieve health records and vitals for "Health Tracker" card.
+    Retrieve persisted health records and vitals for a senior citizen from PostgreSQL.
     """
     resolved_id = await _resolve_senior_id(senior_id, current_user, db)
     await check_senior_rebac_access(resolved_id, module="health_records", required_level="view_only", user=current_user, db=db)
 
+    stmt = select(HealthRecord).where(HealthRecord.senior_id == resolved_id)
+    if record_type and record_type.lower() != "all":
+        stmt = stmt.where(HealthRecord.record_type == record_type)
+    stmt = stmt.order_by(HealthRecord.recorded_at.desc()).limit(limit)
+
+    records = (await db.execute(stmt)).scalars().all()
+    items = [_serialize_health_record(r) for r in records]
     return {
         "senior_id": str(resolved_id),
-        "record_type": record_type,
-        "items": [
-            {
-                "title": "Morning Vitals Check",
-                "recorded_at": "2026-11-06T08:30:00Z",
-                "bp_systolic": 120,
-                "bp_diastolic": 80,
-                "glucose": 110.0,
-                "heart_rate": 72
-            }
-        ]
+        "record_type": record_type or "all",
+        "count": len(items),
+        "items": items,
     }
 
 
@@ -736,16 +791,105 @@ async def create_health_record(
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Add a new vitals entry or health document.
+    Persist a new vitals entry or health record in PostgreSQL.
     """
     resolved_id = await _resolve_senior_id(senior_id, current_user, db)
     await check_senior_rebac_access(resolved_id, module="health_records", required_level="full_management", user=current_user, db=db)
 
-    return {
-        "message": "Health record recorded successfully",
-        "title": payload.title,
-        "senior_id": str(resolved_id)
-    }
+    user_id, _ = resolve_user_identity(current_user)
+    recorded_at = payload.recorded_at
+    if recorded_at.tzinfo is None:
+        recorded_at = recorded_at.replace(tzinfo=timezone.utc)
+
+    record = HealthRecord(
+        senior_id=resolved_id,
+        title=payload.title.strip(),
+        record_type=payload.record_type,
+        recorded_at=recorded_at,
+        recorded_by_user_id=user_id,
+        vital_bp_systolic=payload.vital_bp_systolic,
+        vital_bp_diastolic=payload.vital_bp_diastolic,
+        vital_heart_rate=payload.vital_heart_rate,
+        vital_blood_glucose=payload.vital_blood_glucose,
+        vital_oxygen_saturation=payload.vital_oxygen_saturation,
+        vital_temperature=payload.vital_temperature,
+        document_s3_key=payload.document_s3_key,
+        notes=payload.notes,
+    )
+    db.add(record)
+    await db.flush()
+
+    await activity_service.log_activity(
+        db=db,
+        senior_id=resolved_id,
+        event_type="health_record_created",
+        event_title=f"Health Record Logged: {record.title}",
+        description=f"Type: {record.record_type}",
+        actor_user_id=user_id,
+        metadata={"record_id": str(record.id), "record_type": record.record_type},
+    )
+
+    await db.commit()
+    await db.refresh(record)
+
+    data = _serialize_health_record(record)
+    data["message"] = "Health record recorded successfully"
+    return data
+
+
+@router.put("/seniors/{senior_id}/records/{record_id}")
+async def update_health_record(
+    senior_id: str,
+    record_id: UUID,
+    payload: HealthRecordUpdateRequest,
+    current_user: dict = Depends(get_current_user_payload),
+    db: AsyncSession = Depends(get_db),
+):
+    """Update an existing persisted health record for a senior."""
+    resolved_id = await _resolve_senior_id(senior_id, current_user, db)
+    await check_senior_rebac_access(resolved_id, module="health_records", required_level="full_management", user=current_user, db=db)
+
+    record = (await db.execute(
+        select(HealthRecord).where(HealthRecord.id == record_id, HealthRecord.senior_id == resolved_id)
+    )).scalars().first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Health record not found")
+
+    update_data = payload.model_dump(exclude_unset=True)
+    if "recorded_at" in update_data and update_data["recorded_at"] is not None:
+        dt = update_data["recorded_at"]
+        if dt.tzinfo is None:
+            update_data["recorded_at"] = dt.replace(tzinfo=timezone.utc)
+    for field, value in update_data.items():
+        setattr(record, field, value)
+
+    await db.commit()
+    await db.refresh(record)
+    data = _serialize_health_record(record)
+    data["message"] = "Health record updated successfully"
+    return data
+
+
+@router.delete("/seniors/{senior_id}/records/{record_id}")
+async def delete_health_record(
+    senior_id: str,
+    record_id: UUID,
+    current_user: dict = Depends(get_current_user_payload),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a persisted health record for a senior."""
+    resolved_id = await _resolve_senior_id(senior_id, current_user, db)
+    await check_senior_rebac_access(resolved_id, module="health_records", required_level="full_management", user=current_user, db=db)
+
+    record = (await db.execute(
+        select(HealthRecord).where(HealthRecord.id == record_id, HealthRecord.senior_id == resolved_id)
+    )).scalars().first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Health record not found")
+
+    await db.delete(record)
+    await db.commit()
+    return {"success": True, "message": "Health record deleted successfully", "id": str(record_id)}
 
 
 # ==============================================================================

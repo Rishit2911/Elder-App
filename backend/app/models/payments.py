@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Optional
 from sqlalchemy import Boolean, Date, DECIMAL, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -29,7 +29,7 @@ class Subscription(Base, UUIDMixin):
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     end_date: Mapped[date] = mapped_column(Date, nullable=False)
     auto_renew: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class Payment(Base, UUIDMixin):
@@ -46,7 +46,7 @@ class Payment(Base, UUIDMixin):
     gateway_payment_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="created", index=True, nullable=False)  # created, captured, failed, refunded
     receipt_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class Review(Base, UUIDMixin):
@@ -58,7 +58,7 @@ class Review(Base, UUIDMixin):
     booking_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("bookings.id", ondelete="SET NULL"), nullable=True)
     rating: Mapped[int] = mapped_column(Integer, nullable=False)  # 1 to 5
     review_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class AuditLog(Base, UUIDMixin):
@@ -70,5 +70,5 @@ class AuditLog(Base, UUIDMixin):
     action: Mapped[str] = mapped_column(String(50), nullable=False)  # CREATE, READ, UPDATE, REVOKE, DELETE
     ip_address: Mapped[Optional[str]] = mapped_column(String(45), nullable=True)
     details_json: Mapped[Optional[dict]] = mapped_column(JSONB, default={}, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), index=True, nullable=False)
 

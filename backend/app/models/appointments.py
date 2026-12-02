@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Optional
 from sqlalchemy import Date, DECIMAL, ForeignKey, String, Text
 from sqlalchemy.dialects.postgresql import UUID
@@ -36,5 +36,5 @@ class LabBooking(Base, UUIDMixin):
     status: Mapped[str] = mapped_column(String(30), default="booked", nullable=False)
     total_cost: Mapped[float] = mapped_column(DECIMAL(10, 2), nullable=False)
     report_s3_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 

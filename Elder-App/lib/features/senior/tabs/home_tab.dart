@@ -9,6 +9,7 @@ import '../caregiver_booking/book_caregiver_screen.dart';
 import '../hospitals/nearby_hospitals_screen.dart';
 import '../assistant/ai_assistant_screen.dart';
 import '../profile/senior_settings_screen.dart';
+import '../health_records/health_records_screen.dart';
 import '../../emergency/emergency_sos_screen.dart';
 
 class HomeTab extends StatefulWidget {
@@ -59,7 +60,12 @@ class _HomeTabState extends State<HomeTab> {
 
           const SizedBox(height: 18),
 
-          // 5. Health Tracker Section (Clean consistent metrics grid)
+          // 5. Health Status & Medical Records Section (Prescriptions, PDFs & Allergies)
+          _buildHealthStatusSection(context),
+
+          const SizedBox(height: 18),
+
+          // 5b. Health Tracker Section (Clean consistent metrics grid)
           _buildHealthTrackerSection(context),
 
           const SizedBox(height: 18),
@@ -70,8 +76,8 @@ class _HomeTabState extends State<HomeTab> {
               Expanded(
                 child: _buildServiceCard(
                   context: context,
-                  title: 'Talk to a Doctor',
-                  subtitle: 'Video call or clinic visit',
+                  title: 'Doctor Directory',
+                  subtitle: 'Clinic hours & direct call',
                   icon: Icons.medical_services_rounded,
                   iconColor: const Color(0xFF2563EB),
                   backgroundColor: AppColors.softLavenderBg,
@@ -453,6 +459,211 @@ class _HomeTabState extends State<HomeTab> {
             }),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildHealthStatusSection(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: AppColors.cardBorder),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(8),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.medical_services_rounded, color: AppColors.primaryBlue, size: 24),
+                  SizedBox(width: 8),
+                  Text(
+                    'Health Status & Records',
+                    style: TextStyle(
+                      fontSize: 19,
+                      fontWeight: FontWeight.w900,
+                      color: AppColors.navy,
+                    ),
+                  ),
+                ],
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const HealthRecordsScreen()),
+                  );
+                },
+                icon: const Icon(Icons.arrow_forward_ios_rounded, size: 14),
+                label: const Text('Open Vault', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Keep doctor prescriptions, lab test PDFs, and allergy alerts safe in one place.',
+            style: TextStyle(fontSize: 13, color: AppColors.textSecondary, height: 1.3),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _buildHealthStatusActionTile(
+                  title: 'Reports & Rx',
+                  subtitle: 'Date-wise bullet points',
+                  icon: Icons.receipt_long_rounded,
+                  iconColor: AppColors.primaryBlue,
+                  bgColor: const Color(0xFFEFF6FF),
+                  borderColor: const Color(0xFFD6E4FF),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const HealthRecordsScreen(initialTabIndex: 0),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _buildHealthStatusActionTile(
+                  title: 'Allergies & Medical ID',
+                  subtitle: 'Alerts & conditions',
+                  icon: Icons.warning_amber_rounded,
+                  iconColor: const Color(0xFFD97706),
+                  bgColor: const Color(0xFFFFFBEB),
+                  borderColor: const Color(0xFFFDE68A),
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const HealthRecordsScreen(initialTabIndex: 1),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppColors.primaryLight,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.primaryBlue.withAlpha(38)),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.cloud_upload_outlined, color: AppColors.primaryBlue, size: 20),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Quick Upload:',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: AppColors.navy),
+                  ),
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.camera_alt_rounded, size: 16),
+                  label: const Text('Paper Slip', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.primaryBlue,
+                    backgroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const HealthRecordsScreen()),
+                    );
+                  },
+                ),
+                const SizedBox(width: 6),
+                TextButton.icon(
+                  icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
+                  label: const Text('PDF', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.navy,
+                    backgroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const HealthRecordsScreen()),
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHealthStatusActionTile({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color iconColor,
+    required Color bgColor,
+    required Color borderColor,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: borderColor),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 18, color: iconColor),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+                color: AppColors.navy,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textSecondary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

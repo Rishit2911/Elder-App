@@ -31,16 +31,33 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
 
   Future<void> _loadPlans() async {
     setState(() => _isLoading = true);
-    final plans = await _subscriptionService.getPlans();
-    final currentSub = await _subscriptionService.getCurrentSubscription();
+    try {
+      final plans = await _subscriptionService.getPlans();
+      final currentSub = await _subscriptionService.getCurrentSubscription().catchError(
+            (_) => UserSubscriptionModel.empty(),
+          );
 
-    if (mounted) {
-      setState(() {
-        _plans = plans;
-        _currentSubscription = currentSub;
-        _selectedPlanCode = currentSub.isActive ? currentSub.planCode : 'family_monthly';
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _plans = plans;
+          _currentSubscription = currentSub;
+          _selectedPlanCode = currentSub.isActive
+              ? currentSub.planCode
+              : (plans.isNotEmpty ? plans.first.planCode : '');
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _plans = [];
+          _currentSubscription = UserSubscriptionModel.empty();
+          _isLoading = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Unable to load subscription plans: $e')),
+        );
+      }
     }
   }
 

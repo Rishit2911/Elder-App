@@ -36,19 +36,22 @@ dependencies:
   http: ^1.2.2
   intl: ^0.20.2
 
-  # Hardware & Biometrics
+  # Phase 4 (Caregiver, Doctor, Auth & Biometrics, Files)
   camera: ^0.12.2
   image_picker: ^1.2.4
   shared_preferences: ^2.3.3
   local_auth: ^2.3.0
   file_picker: ^13.3.3
 
-  # Phase 5: Voice Assistant (STT & TTS)
+  # Phase 5 & 6 (AI Assistant, Voice, Payments & Subscriptions)
   speech_to_text: ^7.5.0
   flutter_tts: ^4.2.5
 
   # Phase 6: Razorpay Payment Gateway
   razorpay_flutter: ^1.4.7
+
+  # Location (Emergency SOS GPS)
+  geolocator: ^14.0.1
 
 dev_dependencies:
   flutter_test:

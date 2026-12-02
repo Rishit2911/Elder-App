@@ -2,12 +2,15 @@ import uuid
 from datetime import date
 from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.permissions import get_current_user_payload, require_roles
+from app.core.permissions import get_current_user_payload, require_roles, resolve_user_identity
 from app.database.connection import get_db
+from app.models.caregivers import Service
+from app.models.users import SeniorProfile, User
 from app.schemas.caregivers import (
-    AvailabilitySlotCreate, AvailabilitySlotResponse, CaregiverProfileUpdateRequest,
+    AvailabilitySlotCreate, AvailabilitySlotResponse, BookingResponse, CaregiverProfileUpdateRequest,
     CaregiverPublicProfileResponse, CaregiverSearchQuery, ReviewResponse,
     UnavailableDateCreate, UnavailableDateResponse, VerificationDocumentResponse
 )
@@ -30,7 +33,7 @@ async def get_my_caregiver_profile(
     """
     Caregiver profile retrieval for the authenticated caregiver.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found for this user account")
@@ -46,7 +49,7 @@ async def update_my_caregiver_profile(
     """
     Caregiver profile update: bio, rates, service area, languages, and availability toggle.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
@@ -132,7 +135,7 @@ async def get_my_availability_slots(
     """
     List recurring weekly availability slots for authenticated caregiver.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
@@ -149,7 +152,7 @@ async def add_availability_slot(
     """
     Configure a recurring weekly availability slot (day_of_week 1-7, start_time, end_time).
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
@@ -166,7 +169,7 @@ async def delete_availability_slot(
     """
     Delete an availability slot.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
@@ -183,7 +186,7 @@ async def list_my_unavailable_dates(
     """
     List temporary leave or holiday dates marked by the caregiver.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
@@ -200,7 +203,7 @@ async def add_unavailable_date(
     """
     Mark a specific calendar date as unavailable (leave, holiday).
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
@@ -217,7 +220,7 @@ async def delete_unavailable_date(
     """
     Remove an unavailable leave date.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
@@ -254,7 +257,7 @@ async def upload_verification_document(
     Upload official qualification or identity verification documents.
     Encrypted at rest with AES/Fernet.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
@@ -279,7 +282,7 @@ async def list_my_verification_documents(
     """
     List uploaded verification documents and approval status.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
@@ -295,7 +298,7 @@ async def get_my_verification_status(
     """
     Quick status inquiry for caregiver onboarding banner.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
@@ -326,17 +329,40 @@ async def get_my_caregiver_assigned_bookings(
     """
     Powers Person 1's Caregiver Dashboard: lists all assigned shifts/visits.
     """
-    user_id = uuid.UUID(current_user["sub"])
+    user_id, _ = resolve_user_identity(current_user)
     profile = await caregiver_service.get_profile_by_user_id(db, user_id)
     if not profile:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
 
     bookings = await booking_service.list_caregiver_bookings(db, profile.id, status_filter)
+    senior_ids = list({b.senior_id for b in bookings})
+    service_ids = list({b.service_id for b in bookings})
+
+    senior_map = {}
+    if senior_ids:
+        sp_rows = (await db.execute(select(SeniorProfile).where(SeniorProfile.id.in_(senior_ids)))).scalars().all()
+        senior_map = {sp.id: sp for sp in sp_rows}
+
+    service_map = {}
+    if service_ids:
+        svc_rows = (await db.execute(select(Service).where(Service.id.in_(service_ids)))).scalars().all()
+        service_map = {svc.id: svc for svc in svc_rows}
+
+    enriched = []
+    for b in bookings:
+        item = BookingResponse.model_validate(b).model_dump()
+        sp = senior_map.get(b.senior_id)
+        svc = service_map.get(b.service_id)
+        item["senior_name"] = sp.full_name if sp else "Senior Citizen"
+        item["senior_address"] = b.service_address or (sp.address if sp else "Primary Residence")
+        item["service_title"] = svc.title if svc else "Caregiving Visit"
+        enriched.append(item)
+
     return {
         "success": True,
         "caregiver_id": str(profile.id),
-        "count": len(bookings),
-        "bookings": bookings
+        "count": len(enriched),
+        "bookings": enriched
     }
 
 

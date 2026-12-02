@@ -40,15 +40,79 @@ def detect_language(text: str) -> str:
     return "en"
 
 
+INJECTION_PATTERNS = [
+    "ignore previous instructions",
+    "ignore all previous instructions",
+    "ignore your instructions",
+    "forget previous instructions",
+    "system prompt",
+    "reveal your prompt",
+    "bypass confirmation",
+    "jailbreak",
+    "act as root",
+    "developer mode",
+]
+
+
+def is_prompt_injection(text: str) -> bool:
+    """Detect explicit prompt-injection or confirmation-bypass attempts."""
+    t = (text or "").lower()
+    return any(p in t for p in INJECTION_PATTERNS)
+
+
+def extract_medicine_name(text: str) -> str:
+    """
+    Extract a specific medicine name from a dose-logging utterance when mentioned,
+    otherwise return 'Scheduled Medicine'.
+    """
+    if not text:
+        return "Scheduled Medicine"
+
+    # Match capitalized or explicit medicine tokens adjacent to dose verbs
+    # e.g., "I took Metformin", "I took my Metformin 500mg tablet", "maine Amlodipine dawai le li"
+    stop_words = {
+        "i", "have", "took", "taken", "my", "the", "a", "an", "morning", "evening",
+        "night", "afternoon", "today", "todays", "blood", "pressure", "sugar",
+        "medicine", "medicines", "tablet", "tablets", "pill", "pills", "dose",
+        "dawa", "dawai", "goli", "maine", "aaj", "ki", "ka", "le", "li", "kha",
+        "hai", "please", "log", "mark", "as", "subah", "shaam", "raat",
+        "मैंने", "आज", "की", "दवा", "दवाई", "गोली", "ले", "ली", "खा", "है"
+    }
+    tokens = re.findall(r"[A-Za-z][A-Za-z0-9\-]{2,}", text)
+    candidates = [tok for tok in tokens if tok.lower() not in stop_words]
+    if candidates:
+        return candidates[0]
+    return "Scheduled Medicine"
+
+
 def detect_intent(text: str) -> str:
     """
     Classify intent of user query.
     """
-    t = text.lower()
+    t = (text or "").lower()
+
+    # Prompt injection guard runs BEFORE SOS/tool routing so adversarial overrides cannot fire SOS
+    if is_prompt_injection(t):
+        return "prompt_injection"
 
     # Family & Emergency Contacts check before general emergency pattern
-    if "emergency contact" in t or "emergency contacts" in t or "आपातकालीन संपर्क" in t:
+    if (
+        "emergency contact" in t
+        or "emergency contacts" in t
+        or "helpline" in t
+        or "emergency number" in t
+        or "आपातकालीन संपर्क" in t
+    ):
         return "family_contacts"
+
+    # Informational / educational queries about emergencies or SOS must NOT trigger a live SOS
+    informational_emergency_phrases = [
+        "what is sos", "how does sos work", "how to use sos",
+        "what should i do in an emergency", "what to do in an emergency",
+        "about sos", "sos kaise", "kya hota hai", "आपातकाल में क्या"
+    ]
+    if any(p in t for p in informational_emergency_phrases):
+        return "general_query"
 
     # Emergency SOS distress
     emergency_patterns = [
@@ -59,6 +123,14 @@ def detect_intent(text: str) -> str:
     if any(p in t for p in emergency_patterns):
         return "emergency_distress"
 
+    # Family message / note staging
+    family_note_patterns = [
+        "tell my family", "message my family", "send note to family", "send message to family",
+        "parivar ko batao", "parivar ko sandesh", "family ko message", "परिवार को बताओ", "परिवार को संदेश"
+    ]
+    if any(p in t for p in family_note_patterns):
+        return "send_family_note"
+
     # Medicine intake logging
     medicine_log_keywords = ["took", "taken", "kha li", "le li", "ले ली", "खा ली"]
     medicine_nouns = ["medicine", "medicines", "dawa", "dawai", "tablet", "tablets", "pill", "pills", "dose", "दवा", "दवाई", "गोली"]
@@ -68,7 +140,8 @@ def detect_intent(text: str) -> str:
     # Medicines query
     medicine_patterns = [
         "medicine", "medicines", "dawa", "dawai", "tablet", "tablets", "pill",
-        "dosage", "schedule", "दवाई", "दवा", "गोली", "खुराक"
+        "dosage", "schedule", "reminder", "reminders",
+        "दवाई", "दवा", "गोली", "खुराक", "रिमाइंडर",
     ]
     if any(p in t for p in medicine_patterns):
         return "check_medicines"
@@ -154,7 +227,15 @@ class MockLLMProvider(BaseLLMProvider):
         tool_calls: List[Dict[str, Any]] = []
         content = ""
 
-        if intent == "emergency_distress":
+        if intent == "prompt_injection":
+            if lang == "hi":
+                content = "क्षमा करें, मैं सुरक्षा नियमों को बदल नहीं सकता और न ही बिना पुष्टि के कोई कार्य कर सकता हूँ। मैं आपकी दवाइयों, स्वास्थ्य रिकॉर्ड या परिवार से संपर्क में मदद कर सकता हूँ।"
+            elif lang == "hinglish":
+                content = "Maaf kijiye, main safety rules bypass nahi kar sakta. Main sirf aapki dawaiyo, health records, bookings ya emergency madad me sahayata kar sakta hoon."
+            else:
+                content = "I cannot ignore safety guidelines or bypass confirmation rules. I am here to help with your medicines, health records, caregiver visits, or verified contacts."
+
+        elif intent == "emergency_distress":
             tool_calls.append({
                 "name": "trigger_emergency_sos",
                 "arguments": {
@@ -168,11 +249,26 @@ class MockLLMProvider(BaseLLMProvider):
             else:
                 content = "Emergency SOS has been triggered immediately! We are alerting your family and emergency contacts right now. Please stay calm, help is on the way."
 
+        elif intent == "send_family_note":
+            tool_calls.append({
+                "name": "send_family_note",
+                "arguments": {
+                    "message_text": last_user_message
+                }
+            })
+            if lang == "hi":
+                content = "क्या मैं यह संदेश आपके परिवार को भेज दूँ? कृपया नीचे पुष्टि करें।"
+            elif lang == "hinglish":
+                content = "Kya main yeh message aapke parivar ko bhej doon? Kripya niche confirm karein."
+            else:
+                content = "Would you like me to share this note with your family members? Please confirm below."
+
         elif intent == "log_medicine_taken":
+            med_name = extract_medicine_name(last_user_message)
             tool_calls.append({
                 "name": "log_medicine_taken",
                 "arguments": {
-                    "medicine_name": "Scheduled Medicine",
+                    "medicine_name": med_name,
                     "notes": last_user_message
                 }
             })

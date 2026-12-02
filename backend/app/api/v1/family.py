@@ -319,9 +319,9 @@ async def get_family_senior_overview(
         "status": "success",
         "senior": {
             "id": str(resolved_id),
-            "name": profile.full_name if profile else "Ramesh Sharma",
-            "address": profile.address if profile else "42 Lotus Villa",
-            "city": profile.city if profile else "Delhi"
+            "name": profile.full_name if profile else "Senior",
+            "address": profile.address if profile else "Not specified",
+            "city": profile.city if profile else ""
         },
         "active_emergency": {
             "has_active_sos": active_sos is not None,

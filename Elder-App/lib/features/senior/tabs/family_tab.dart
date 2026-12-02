@@ -478,7 +478,10 @@ class _FamilyTabState extends State<FamilyTab> {
                   const SizedBox(height: 12),
 
                   if (_isLoadingNotes)
-                    const Padding(padding: EdgeInsets.all(12), child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+                    const Padding(
+                      padding: EdgeInsets.all(12),
+                      child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                    )
                   else if (_familyNotes.isEmpty)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 8),

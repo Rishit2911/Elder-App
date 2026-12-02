@@ -14,6 +14,8 @@ class CustomTextField extends StatelessWidget {
   final String? Function(String?)? validator;
   final ValueChanged<String>? onChanged;
   final int maxLines;
+  final bool readOnly;
+  final VoidCallback? onTap;
 
   const CustomTextField({
     super.key,
@@ -28,6 +30,8 @@ class CustomTextField extends StatelessWidget {
     this.validator,
     this.onChanged,
     this.maxLines = 1,
+    this.readOnly = false,
+    this.onTap,
   });
 
   @override
@@ -48,6 +52,8 @@ class CustomTextField extends StatelessWidget {
           keyboardType: keyboardType,
           obscureText: isPassword ? obscureText : false,
           maxLines: maxLines,
+          readOnly: readOnly,
+          onTap: onTap,
           validator: validator,
           onChanged: onChanged,
           style: AppTextStyles.bodyLarge,

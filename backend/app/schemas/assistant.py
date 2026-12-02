@@ -87,6 +87,8 @@ class TranscriptionResponse(BaseModel):
     transcription: str
     detected_language: str
     confidence: float = 1.0
+    provider: Optional[str] = None
+    is_mock: Optional[bool] = None
 
 
 # ==============================================================================

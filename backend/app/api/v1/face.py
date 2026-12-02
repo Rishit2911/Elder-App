@@ -1,4 +1,5 @@
 import uuid
+import logging
 from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
@@ -7,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import get_current_user
 from app.database.connection import get_db
-from app.models.biometrics import FaceProfile
+from app.models.biometrics import FaceProfile, LoginSession
 from app.models.payments import AuditLog
 from app.models.users import User
 from app.schemas.auth import StandardResponse, TokenResponse
@@ -16,6 +17,7 @@ from app.services.face_service import face_service
 from app.services.user_service import UserService
 
 router = APIRouter(prefix="/auth/face", tags=["Biometric Face Authentication"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("/enroll", response_model=StandardResponse, status_code=status.HTTP_201_CREATED)
@@ -55,17 +57,28 @@ async def enroll_face(
     image_bytes = await face_image.read()
 
     # 3. Process image, run liveness, extract & encrypt embedding
-    ciphertext, iv, tag, quality_score, liveness_score = face_service.process_and_encrypt_enrollment(image_bytes)
+    try:
+        ciphertext, iv, tag, quality_score, liveness_score = face_service.process_and_encrypt_enrollment(image_bytes)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Error during biometric enrollment processing")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal Server Error"
+        )
 
     # 4. Check if profile already exists (re-enrollment support)
     stmt = select(FaceProfile).where(FaceProfile.user_id == current_user.id)
     face_profile = (await db.execute(stmt)).scalars().first()
 
     now = datetime.now(timezone.utc)
+    model_version = face_service.active_model_version
     if face_profile:
         face_profile.encrypted_embedding = ciphertext
         face_profile.encryption_iv = iv
         face_profile.encryption_tag = tag
+        face_profile.model_version = model_version
         face_profile.quality_score = quality_score
         face_profile.liveness_score = liveness_score
         face_profile.is_active = True
@@ -76,7 +89,7 @@ async def enroll_face(
             encrypted_embedding=ciphertext,
             encryption_iv=iv,
             encryption_tag=tag,
-            model_version="sface_2021dec",
+            model_version=model_version,
             quality_score=quality_score,
             liveness_score=liveness_score,
             is_active=True
@@ -92,7 +105,7 @@ async def enroll_face(
         details_json={
             "quality_score": quality_score,
             "liveness_score": liveness_score,
-            "model_version": "arcface-512-v1"
+            "model_version": model_version
         }
     )
     db.add(audit)
@@ -107,7 +120,7 @@ async def enroll_face(
             "faceProfileId": str(face_profile.id),
             "qualityScore": quality_score,
             "livenessScore": liveness_score,
-            "modelVersion": "arcface-512-v1",
+            "modelVersion": model_version,
             "enrolledAt": face_profile.created_at.isoformat()
         }
     )
@@ -131,6 +144,7 @@ async def verify_face(
     6. Upon success, issues access & refresh tokens.
     """
     ip = request.client.host if request and request.client else None
+    user_agent = request.headers.get("user-agent") if request else None
     user = await AuthService.get_user_by_identifier(db, identifier)
 
     if not user or user.role != "senior":
@@ -158,10 +172,29 @@ async def verify_face(
         )
 
     image_bytes = await face_image.read()
-    is_match, similarity_score, liveness_score = face_service.process_and_verify(image_bytes, face_profile)
+    try:
+        is_match, similarity_score, liveness_score = face_service.process_and_verify(image_bytes, face_profile)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Error during biometric verification processing")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal Server Error"
+        )
     print(f"\n[BIOMETRIC AUTH] User: {identifier} | Similarity: {similarity_score:.4f} (Threshold: {face_service.match_threshold}) | Liveness: {liveness_score:.2f} | Match: {is_match}\n", flush=True)
 
     if not is_match:
+        db.add(
+            LoginSession(
+                user_id=user.id,
+                auth_method="face_recognition",
+                ip_address=ip,
+                user_agent=user_agent,
+                is_successful=False,
+                failure_reason="below_threshold",
+            )
+        )
         audit = AuditLog(
             actor_user_id=user.id,
             target_entity_type="face_profile",
@@ -204,9 +237,9 @@ async def verify_face(
                 blended = blended / norm
             updated_bytes = blended.astype(np.float32).tobytes()
         else:
-            # Upgrade legacy 512-D profile to modern SFace 128-D embedding
+            # Upgrade legacy 512-D profile to active SFace embedding
             updated_bytes = fresh_vec.tobytes()
-            face_profile.model_version = "sface_2021dec"
+            face_profile.model_version = face_service.active_model_version
 
         new_c, new_iv, new_t = encrypt_face_embedding(updated_bytes)
         face_profile.encrypted_embedding = new_c
@@ -214,11 +247,20 @@ async def verify_face(
         face_profile.encryption_tag = new_t
         face_profile.updated_at = datetime.now(timezone.utc)
     except Exception as e:
-        print(f"[BIOMETRIC AUTH] Adaptive template update warning: {e}")
+        logger.warning("Adaptive template update warning: %s", e)
 
     # Issue tokens upon verified biometric match
     tokens = await AuthService.create_tokens(db, user, device_uuid=device_uuid)
 
+    db.add(
+        LoginSession(
+            user_id=user.id,
+            auth_method="face_recognition",
+            ip_address=ip,
+            user_agent=user_agent,
+            is_successful=True,
+        )
+    )
     audit = AuditLog(
         actor_user_id=user.id,
         target_entity_type="face_profile",
@@ -255,33 +297,40 @@ async def re_enroll_face(
     by verifying their account password, then replacing the stored embedding.
     """
     ip = request.client.host if request and request.client else None
-    user = await AuthService.authenticate_user(db, identifier, password)
-
-    if not user or user.role != "senior":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication failed. Invalid mobile number or password."
-        )
-
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Account is inactive or suspended"
-        )
+    user_agent = request.headers.get("user-agent") if request else None
+    user = await AuthService.authenticate(
+        db,
+        identifier=identifier,
+        password=password,
+        expected_role="senior",
+        ip_address=ip,
+        user_agent=user_agent,
+    )
 
     # 1. Process new live camera frame & encrypt embedding
     image_bytes = await face_image.read()
-    ciphertext, iv, tag, quality_score, liveness_score = face_service.process_and_encrypt_enrollment(image_bytes)
+    try:
+        ciphertext, iv, tag, quality_score, liveness_score = face_service.process_and_encrypt_enrollment(image_bytes)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Error during biometric re-enrollment processing")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Internal Server Error"
+        )
 
     # 2. Upsert face_profiles record
     stmt = select(FaceProfile).where(FaceProfile.user_id == user.id)
     face_profile = (await db.execute(stmt)).scalars().first()
 
     now = datetime.now(timezone.utc)
+    model_version = face_service.active_model_version
     if face_profile:
         face_profile.encrypted_embedding = ciphertext
         face_profile.encryption_iv = iv
         face_profile.encryption_tag = tag
+        face_profile.model_version = model_version
         face_profile.quality_score = quality_score
         face_profile.liveness_score = liveness_score
         face_profile.is_active = True
@@ -292,7 +341,7 @@ async def re_enroll_face(
             encrypted_embedding=ciphertext,
             encryption_iv=iv,
             encryption_tag=tag,
-            model_version="sface_2021dec",
+            model_version=model_version,
             quality_score=quality_score,
             liveness_score=liveness_score,
             is_active=True
@@ -311,7 +360,7 @@ async def re_enroll_face(
         details_json={
             "quality_score": quality_score,
             "liveness_score": liveness_score,
-            "model_version": "sface_2021dec"
+            "model_version": model_version
         }
     )
     db.add(audit)

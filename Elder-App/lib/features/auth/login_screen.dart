@@ -1,15 +1,13 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../core/utils/auth_navigation_helper.dart';
 import '../../core/widgets/custom_button.dart';
 import '../../core/widgets/custom_text_field.dart';
 import '../../core/widgets/role_badge.dart';
 import '../../data/models/user_model.dart';
 import '../../data/services/auth_api_service.dart';
-import '../caregiver/caregiver_dashboard_screen.dart';
-import '../family/family_dashboard_screen.dart';
-import '../senior/senior_dashboard_screen.dart';
-import '../admin/admin_dashboard_screen.dart';
+import '../../data/services/native_biometric_service.dart';
 import 'face_biometric_screen.dart';
 import 'forgot_password_dialog.dart';
 import 'registration_screen.dart';
@@ -38,14 +36,35 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _isLoading = false;
   bool _showSeniorPasswordFallback = false;
 
+  UserModel? _savedUser;
+  bool _hasSavedSession = false;
+
   @override
   void initState() {
     super.initState();
     _selectedRole = widget.initialRole;
-    _setDefaultCredentialsForDemo(_selectedRole);
+    _checkSavedSessionAndDefaults();
   }
 
-  void _setDefaultCredentialsForDemo(UserRole role) {
+  String _savedUserIdentifier(UserModel user) {
+    if (user.phoneNumber.isNotEmpty) return user.phoneNumber;
+    return user.email;
+  }
+
+  Future<void> _checkSavedSessionAndDefaults() async {
+    final hasSession = await _apiService.restoreSession();
+    if (hasSession && _apiService.currentUser != null) {
+      if (!mounted) return;
+      setState(() {
+        _savedUser = _apiService.currentUser;
+        _hasSavedSession = true;
+        _selectedRole = _savedUser!.role;
+        _identifierController.text = _savedUserIdentifier(_savedUser!);
+      });
+    }
+  }
+
+  void _fillDemoCredentials(UserRole role) {
     switch (role) {
       case UserRole.senior:
         _identifierController.text = '+919876543210';
@@ -77,8 +96,57 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _selectedRole = role;
       _showSeniorPasswordFallback = false;
-      _setDefaultCredentialsForDemo(role);
+      if (_hasSavedSession && _savedUser != null && _savedUser!.role == role) {
+        _identifierController.text = _savedUserIdentifier(_savedUser!);
+      } else {
+        _identifierController.clear();
+        _passwordController.clear();
+      }
     });
+  }
+
+  /// Instant Unlock using Apple Face ID / Touch ID / Android BiometricPrompt or Screen Lock PIN
+  Future<void> _handleQuickBiometricUnlock() async {
+    final userName = _savedUser?.fullName ?? 'User';
+    final authenticated = await NativeBiometricService().authenticate(
+      reason: 'Welcome back $userName! Authenticate to open Elderly Seva.',
+    );
+
+    if (!authenticated || !mounted) return;
+
+    // Renew access token via POST /api/v1/auth/refresh when backend is reachable
+    try {
+      final refreshed = await _apiService.refreshAccessToken();
+      if (!refreshed) {
+        if (!mounted) return;
+        setState(() {
+          _hasSavedSession = false;
+          _savedUser = null;
+          _passwordController.clear();
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Session expired. Please sign in again.'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+        return;
+      }
+      if (_apiService.currentUser != null) {
+        _savedUser = _apiService.currentUser;
+      }
+    } catch (_) {
+      // Offline/unreachable backend: allow unlocking cached session
+    }
+
+    if (!mounted) return;
+
+    final targetRole = _savedUser?.role ?? _selectedRole;
+    await navigateToProtectedDashboard(
+      context,
+      targetRole: targetRole,
+      clearStack: true,
+    );
   }
 
   /// Launch Face Recognition Login for Senior Citizen
@@ -138,26 +206,10 @@ class _LoginScreenState extends State<LoginScreen> {
       );
 
       // Role-Enforced Route Dispatch
-      Widget targetScreen;
-      switch (user.role) {
-        case UserRole.senior:
-          targetScreen = const SeniorDashboardScreen();
-          break;
-        case UserRole.family:
-          targetScreen = const FamilyDashboardScreen();
-          break;
-        case UserRole.caregiver:
-          targetScreen = const CaregiverDashboardScreen();
-          break;
-        case UserRole.admin:
-          targetScreen = const AdminDashboardScreen();
-          break;
-      }
-
-      Navigator.pushAndRemoveUntil(
+      await navigateToProtectedDashboard(
         context,
-        MaterialPageRoute(builder: (_) => targetScreen),
-        (route) => false,
+        targetRole: user.role,
+        clearStack: true,
       );
     } catch (e) {
       if (!mounted) return;
@@ -246,6 +298,104 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
 
                 const SizedBox(height: 24),
+
+                // Persistent Session Quick Unlock Banner
+                if (_hasSavedSession && _savedUser != null) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          AppColors.primaryBlue.withOpacity(0.08),
+                          AppColors.mintGreen.withOpacity(0.12),
+                        ],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: AppColors.primaryBlue.withOpacity(0.3), width: 1.5),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AppColors.primaryBlue.withOpacity(0.15),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.fingerprint_rounded,
+                                size: 28,
+                                color: AppColors.primaryBlue,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Saved Session: ${_savedUser!.fullName}',
+                                    style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppColors.navy,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${_savedUserIdentifier(_savedUser!)} (${_savedUser!.role.name.toUpperCase()})',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppColors.textSecondary,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        CustomButton(
+                          label: 'Quick Unlock (Face ID / Fingerprint / PIN)',
+                          icon: Icons.lock_open_rounded,
+                          height: 50,
+                          borderRadius: 14,
+                          backgroundColor: AppColors.mintGreen,
+                          foregroundColor: AppColors.navy,
+                          onPressed: _handleQuickBiometricUnlock,
+                        ),
+                        const SizedBox(height: 8),
+                        Center(
+                          child: TextButton(
+                            onPressed: () {
+                              setState(() {
+                                _hasSavedSession = false;
+                                _savedUser = null;
+                                _identifierController.clear();
+                                _passwordController.clear();
+                              });
+                            },
+                            child: const Text(
+                              'Switch Account or Sign in as Someone Else',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: AppColors.navyMuted,
+                                decoration: TextDecoration.underline,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                ],
 
                 // =============================================================
                 // ROLE SPECIFIC VIEW 1: SENIOR CITIZEN FACE AUTHENTICATION
@@ -505,92 +655,21 @@ class _LoginScreenState extends State<LoginScreen> {
                   ],
                 ),
 
-                const SizedBox(height: 28),
+                const SizedBox(height: 12),
 
-                // Instant Preview Hub for Evaluation
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade50,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.grey.shade300),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.visibility_outlined, size: 16, color: Colors.grey.shade700),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Instant Dashboard Previews',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.grey.shade700,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          OutlinedButton.icon(
-                            icon: const Icon(Icons.elderly_rounded, size: 16, color: AppColors.primaryBlue),
-                            label: const Text('Senior', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.primaryBlue,
-                              side: const BorderSide(color: AppColors.primaryBlue),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            ),
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => const SeniorDashboardScreen()),
-                              );
-                            },
-                          ),
-                          OutlinedButton.icon(
-                            icon: const Icon(Icons.family_restroom_rounded, size: 16, color: AppColors.familyRole),
-                            label: const Text('Family', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.familyRole,
-                              side: const BorderSide(color: AppColors.familyRole),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            ),
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => const FamilyDashboardScreen()),
-                              );
-                            },
-                          ),
-                          OutlinedButton.icon(
-                            icon: const Icon(Icons.medical_services_rounded, size: 16, color: AppColors.mintGreen),
-                            label: const Text('Caregiver', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.mintGreen,
-                              side: const BorderSide(color: AppColors.mintGreen),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                            ),
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => const CaregiverDashboardScreen()),
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                    ],
+                // Optional Demo Helper
+                Center(
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.auto_fix_high_rounded, size: 16, color: AppColors.textSecondary),
+                    label: const Text(
+                      'Demo: Fill Sample Credentials',
+                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _fillDemoCredentials(_selectedRole);
+                      });
+                    },
                   ),
                 ),
 

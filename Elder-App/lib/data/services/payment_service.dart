@@ -91,8 +91,13 @@ class PaymentService {
 
     final amountInPaise = (amountInr * 100).toInt();
 
+    if (keyId.isEmpty) {
+      onFailure(-1, 'Payment gateway key is missing.');
+      return;
+    }
+
     final options = {
-      'key': keyId.isNotEmpty ? keyId : 'rzp_test_ElderlySevaMockKey',
+      'key': keyId,
       'amount': amountInPaise,
       'name': 'Elderly Seva Healthcare',
       'order_id': orderId,
@@ -111,10 +116,8 @@ class PaymentService {
     };
 
     if (kIsWeb || _razorpay == null) {
-      // In web or desktop environment where native mobile channels are unavailable,
-      // simulate realistic payment gateway checkout dialogue for developer/client evaluation
-      debugPrint('[PaymentService] Simulating web/desktop Razorpay checkout flow');
-      await Future.delayed(const Duration(seconds: 1));
+      debugPrint('[PaymentService] Razorpay native SDK unavailable on web/desktop.');
+      onFailure(-2, 'Razorpay native checkout is not available on this platform.');
       return;
     }
 

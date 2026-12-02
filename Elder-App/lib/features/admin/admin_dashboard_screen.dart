@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
+import '../../data/models/user_model.dart';
+import '../../data/services/api_service.dart';
 import '../../data/services/auth_api_service.dart';
 import '../auth/login_screen.dart';
 
@@ -12,36 +14,133 @@ class AdminDashboardScreen extends StatefulWidget {
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final AuthApiService _authApi = AuthApiService();
+  final ApiService _api = ApiService();
+
   int _activeTabIndex = 0;
+  bool _isLoading = true;
+  String? _errorMessage;
 
-  final Map<String, dynamic> _systemStats = {
-    'totalUsers': 306,
-    'seniorCitizens': 163,
-    'familyMembers': 84,
-    'verifiedCaregivers': 25,
-    'activeSosEvents': 1,
-    'pendingBookings': 4,
-    'systemHealth': '99.98% Operational',
-  };
+  Map<String, dynamic> _overview = {};
+  List<Map<String, dynamic>> _pendingCaregivers = [];
+  List<Map<String, dynamic>> _sosAlerts = [];
+  List<Map<String, dynamic>> _bookings = [];
+  List<Map<String, dynamic>> _disputes = [];
+  List<Map<String, dynamic>> _payments = [];
+  List<Map<String, dynamic>> _users = [];
 
-  final List<Map<String, dynamic>> _recentUsers = [
-    {'name': 'Ramesh Sharma', 'phone': '+91 9870636', 'role': 'Senior', 'status': 'Active'},
-    {'name': 'Aarav Sharma', 'phone': '+91 9999999997', 'role': 'Family', 'status': 'Active'},
-    {'name': 'Sunita Devi', 'phone': '+91 9999999996', 'role': 'Caregiver', 'status': 'Verified'},
-    {'name': 'Kailash Chand', 'phone': '+91 9876543210', 'role': 'Senior', 'status': 'Active'},
-    {'name': 'Dr. Arvind Sharma', 'phone': '+91 9822334455', 'role': 'Doctor', 'status': 'Verified'},
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _loadAdminData();
+  }
 
-  final List<Map<String, dynamic>> _sosAlerts = [
-    {
-      'id': 'SOS-98124',
-      'senior': 'Ramesh Sharma (दादाजी)',
-      'location': '402, Shanti Niketan, Jaipur',
-      'timestamp': 'Just Now',
-      'priority': 'Critical',
-      'status': 'Dispatched',
-    },
-  ];
+  Future<void> _loadAdminData() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final overview = await _api.getAdminOverview();
+      final pendingRes = await _api.getPendingCaregivers();
+      final sosRes = await _api.getAdminSosAlerts();
+      final bookingsRes = await _api.getAdminBookings();
+      final disputesRes = await _api.getAdminDisputes();
+      final paymentsRes = await _api.getAdminPayments();
+      final usersRes = await _api.getAdminUsers();
+
+      if (!mounted) return;
+      setState(() {
+        _overview = overview;
+        _pendingCaregivers = (pendingRes['pending_caregivers'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
+        _sosAlerts = (sosRes['alerts'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
+        _bookings = (bookingsRes['bookings'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
+        _disputes = disputesRes.whereType<Map<String, dynamic>>().toList();
+        _payments = (paymentsRes['payments'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
+        _users = (usersRes['users'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
+        _isLoading = false;
+      });
+    } on SessionExpiredException {
+      if (!mounted) return;
+      await _authApi.clearSession();
+      if (!mounted) return;
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const LoginScreen(initialRole: UserRole.admin)),
+        (route) => false,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.toString().replaceFirst('Exception: ', '');
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _approveCaregiver(String caregiverId) async {
+    try {
+      await _api.approveCaregiver(caregiverId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Caregiver approved.'), backgroundColor: AppColors.mintGreen),
+      );
+      await _loadAdminData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+      );
+    }
+  }
+
+  Future<void> _rejectCaregiver(String caregiverId) async {
+    try {
+      await _api.rejectCaregiver(caregiverId, reason: 'Verification documents incomplete');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Caregiver application rejected.'), backgroundColor: AppColors.navy),
+      );
+      await _loadAdminData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+      );
+    }
+  }
+
+  Future<void> _resolveSosAlert(String sosId) async {
+    try {
+      await _api.resolveAdminSosAlert(sosId, notes: 'Resolved from Admin Console');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('SOS incident resolved in PostgreSQL.'), backgroundColor: AppColors.mintGreen),
+      );
+      await _loadAdminData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+      );
+    }
+  }
+
+  Future<void> _resolveDispute(String disputeId) async {
+    try {
+      await _api.resolveAdminDispute(disputeId, resolutionNotes: 'Reviewed and resolved by admin');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Dispute resolved.'), backgroundColor: AppColors.mintGreen),
+      );
+      await _loadAdminData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -64,7 +163,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.navy),
                 ),
                 Text(
-                  'Operational Control & Safety Console',
+                  'Live Operational Control & Safety Console',
                   style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
                 ),
               ],
@@ -73,6 +172,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         ),
         actions: [
           IconButton(
+            icon: const Icon(Icons.refresh_rounded, color: AppColors.primaryBlue),
+            tooltip: 'Refresh',
+            onPressed: _loadAdminData,
+          ),
+          IconButton(
             icon: const Icon(Icons.logout_rounded, color: AppColors.coralRed),
             tooltip: 'Logout',
             onPressed: () async {
@@ -80,7 +184,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               if (!context.mounted) return;
               Navigator.pushAndRemoveUntil(
                 context,
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
+                MaterialPageRoute(builder: (_) => const LoginScreen(initialRole: UserRole.admin)),
                 (route) => false,
               );
             },
@@ -88,27 +192,60 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           const SizedBox(width: 8),
         ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildStatusHeader(),
-            const SizedBox(height: 20),
-            _buildMetricsGrid(),
-            const SizedBox(height: 24),
-            _buildTabSelector(),
-            const SizedBox(height: 16),
-            if (_activeTabIndex == 0) _buildOverviewTab(),
-            if (_activeTabIndex == 1) _buildSosConsoleTab(),
-            if (_activeTabIndex == 2) _buildUserDirectoryTab(),
-          ],
+      body: RefreshIndicator(
+        onRefresh: _loadAdminData,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
+          child: _isLoading
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(vertical: 60),
+                    child: CircularProgressIndicator(color: AppColors.primaryBlue),
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (_errorMessage != null)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 16),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: AppColors.coralRed.withAlpha(20),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppColors.coralRed),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.lock_outline_rounded, color: AppColors.coralRed),
+                            const SizedBox(width: 10),
+                            Expanded(child: Text(_errorMessage!, style: const TextStyle(color: AppColors.navy, fontSize: 13))),
+                            TextButton(onPressed: _loadAdminData, child: const Text('Retry')),
+                          ],
+                        ),
+                      ),
+                    _buildStatusHeader(),
+                    const SizedBox(height: 20),
+                    _buildMetricsGrid(),
+                    const SizedBox(height: 24),
+                    _buildTabSelector(),
+                    const SizedBox(height: 16),
+                    if (_activeTabIndex == 0) _buildOverviewTab(),
+                    if (_activeTabIndex == 1) _buildSosConsoleTab(),
+                    if (_activeTabIndex == 2) _buildUserDirectoryTab(),
+                  ],
+                ),
         ),
       ),
     );
   }
 
   Widget _buildStatusHeader() {
+    final openDisputes = _overview['open_disputes'] ?? 0;
+    final activeSubs = _overview['active_subscriptions'] ?? 0;
+    final capturedPayments = _overview['captured_payments_count'] ?? 0;
+
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -118,22 +255,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.navy.withAlpha(50),
-            blurRadius: 12,
-            offset: const Offset(0, 4),
-          ),
-        ],
       ),
       child: Row(
         children: [
           Container(
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.white.withAlpha(30),
-              borderRadius: BorderRadius.circular(16),
-            ),
+            decoration: BoxDecoration(color: Colors.white.withAlpha(30), borderRadius: BorderRadius.circular(16)),
             child: const Icon(Icons.shield_rounded, color: AppColors.warmAmber, size: 32),
           ),
           const SizedBox(width: 16),
@@ -142,31 +269,13 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  'PostgreSQL 18 & FastAPI Live Console',
+                  'Live PostgreSQL & FastAPI Console',
                   style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Database: seniorcare_db • 41 relational tables • Realtime safety pipeline active',
+                  'Open Disputes: $openDisputes • Active Subscriptions: $activeSubs • Captured Payments: $capturedPayments',
                   style: TextStyle(color: Colors.white.withAlpha(200), fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: AppColors.mintGreen,
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.check_circle_rounded, color: Colors.white, size: 14),
-                SizedBox(width: 4),
-                Text(
-                  'Healthy',
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12),
                 ),
               ],
             ),
@@ -190,26 +299,26 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           children: [
             _buildStatCard(
               title: 'Total Users',
-              value: '${_systemStats['totalUsers']}',
+              value: '${_overview['total_users'] ?? 0}',
               icon: Icons.people_alt_rounded,
               color: AppColors.primaryBlue,
             ),
             _buildStatCard(
               title: 'Senior Citizens',
-              value: '${_systemStats['seniorCitizens']}',
+              value: '${_overview['senior_citizens'] ?? 0}',
               icon: Icons.elderly_rounded,
               color: const Color(0xFF2E7D32),
             ),
             _buildStatCard(
               title: 'Active SOS Alerts',
-              value: '${_systemStats['activeSosEvents']}',
+              value: '${_overview['active_sos_events'] ?? 0}',
               icon: Icons.emergency_rounded,
               color: AppColors.coralRed,
-              isAlert: true,
+              isAlert: (_overview['active_sos_events'] ?? 0) > 0,
             ),
             _buildStatCard(
-              title: 'Verified Caregivers',
-              value: '${_systemStats['verifiedCaregivers']}',
+              title: 'Pending Caregivers',
+              value: '${_overview['pending_caregivers'] ?? 0}',
               icon: Icons.volunteer_activism_rounded,
               color: const Color(0xFFE65100),
             ),
@@ -231,14 +340,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: isAlert ? AppColors.coralRed.withAlpha(80) : AppColors.cardBorder),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withAlpha(8),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        border: Border.all(color: isAlert ? AppColors.coralRed.withAlpha(120) : AppColors.cardBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -247,9 +349,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                title,
-                style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                ),
               ),
               CircleAvatar(
                 radius: 14,
@@ -260,11 +364,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           ),
           Text(
             value,
-            style: TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.w900,
-              color: isAlert ? AppColors.coralRed : AppColors.navy,
-            ),
+            style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: isAlert ? AppColors.coralRed : AppColors.navy),
           ),
         ],
       ),
@@ -272,27 +372,30 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Widget _buildTabSelector() {
-    final tabs = ['Platform Overview', 'SOS Safety Console', 'User Management'];
-    return Row(
-      children: List.generate(tabs.length, (index) {
-        final isSelected = _activeTabIndex == index;
-        return Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: ChoiceChip(
-            label: Text(tabs[index]),
-            selected: isSelected,
-            selectedColor: AppColors.primaryBlue,
-            labelStyle: TextStyle(
-              color: isSelected ? Colors.white : AppColors.navy,
-              fontWeight: FontWeight.w700,
-              fontSize: 13,
+    final tabs = ['Approvals & Disputes', 'SOS Safety Console', 'Users & Ledger'];
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: List.generate(tabs.length, (index) {
+          final isSelected = _activeTabIndex == index;
+          return Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              label: Text(tabs[index]),
+              selected: isSelected,
+              selectedColor: AppColors.primaryBlue,
+              labelStyle: TextStyle(
+                color: isSelected ? Colors.white : AppColors.navy,
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+              ),
+              onSelected: (val) {
+                if (val) setState(() => _activeTabIndex = index);
+              },
             ),
-            onSelected: (val) {
-              if (val) setState(() => _activeTabIndex = index);
-            },
-          ),
-        );
-      }),
+          );
+        }),
+      ),
     );
   }
 
@@ -300,46 +403,63 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'Live Operational Feed',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.navy),
+        Text(
+          'Pending Caregiver Approvals (${_pendingCaregivers.length})',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.navy),
         ),
-        const SizedBox(height: 12),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.cardBorder),
-          ),
-          child: Column(
-            children: [
-              _buildFeedRow(
-                icon: Icons.check_circle_rounded,
-                iconColor: AppColors.mintGreen,
-                title: 'PostgreSQL Database Synchronized',
-                subtitle: 'seniorcare_db loaded with 163 senior profiles and 306 users.',
-                time: '10m ago',
+        const SizedBox(height: 10),
+        if (_pendingCaregivers.isEmpty)
+          const Text('No pending caregiver approvals.', style: TextStyle(color: AppColors.textSecondary))
+        else
+          ..._pendingCaregivers.map((cg) {
+            final cgId = cg['id']?.toString() ?? '';
+            return Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: ListTile(
+                title: Text(cg['full_name']?.toString() ?? 'Caregiver', style: const TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: Text('${cg['service_city'] ?? ''} • Status: ${cg['verification_status'] ?? 'pending'}'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, color: AppColors.coralRed),
+                      onPressed: () => _rejectCaregiver(cgId),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.check_circle_rounded, color: AppColors.mintGreen),
+                      onPressed: () => _approveCaregiver(cgId),
+                    ),
+                  ],
+                ),
               ),
-              const Divider(height: 24),
-              _buildFeedRow(
-                icon: Icons.medical_services_rounded,
-                iconColor: AppColors.primaryBlue,
-                title: 'Medicine Schedule Adherence Logged',
-                subtitle: 'Senior 056dd8 marked Metformin 500mg taken.',
-                time: '24m ago',
-              ),
-              const Divider(height: 24),
-              _buildFeedRow(
-                icon: Icons.group_add_rounded,
-                iconColor: const Color(0xFF2E7D32),
-                title: 'Family Relationship Link Approved',
-                subtitle: 'Aarav Sharma linked as son to Dadaji with emergency contact rights.',
-                time: '1h ago',
-              ),
-            ],
-          ),
+            );
+          }),
+        const SizedBox(height: 18),
+        Text(
+          'Platform Disputes (${_disputes.length}) & Bookings (${_bookings.length})',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.navy),
         ),
+        const SizedBox(height: 10),
+        if (_disputes.isEmpty)
+          const Text('No platform disputes reported.', style: TextStyle(color: AppColors.textSecondary))
+        else
+          ..._disputes.map((d) {
+            final disputeId = d['id']?.toString() ?? '';
+            final status = d['status']?.toString() ?? 'open';
+            return Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: ListTile(
+                title: Text('${d['category'] ?? 'Dispute'} ($status)', style: const TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: Text(d['description']?.toString() ?? ''),
+                trailing: status == 'open' || status == 'under_review'
+                    ? ElevatedButton(
+                        onPressed: () => _resolveDispute(disputeId),
+                        child: const Text('Resolve'),
+                      )
+                    : null,
+              ),
+            );
+          }),
       ],
     );
   }
@@ -348,75 +468,60 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text(
-              'Active Emergency Incidents',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.navy),
-            ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: AppColors.coralRed.withAlpha(20),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Text(
-                '1 Live Alert',
-                style: TextStyle(color: AppColors.coralRed, fontWeight: FontWeight.w800, fontSize: 12),
-              ),
-            ),
-          ],
+        Text(
+          'Emergency Incidents (${_sosAlerts.length})',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.navy),
         ),
         const SizedBox(height: 12),
-        ..._sosAlerts.map((alert) {
-          return Container(
-            margin: const EdgeInsets.only(bottom: 12),
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AppColors.coralRed.withAlpha(100), width: 1.5),
-            ),
-            child: Row(
-              children: [
-                const CircleAvatar(
-                  backgroundColor: AppColors.coralRed,
-                  child: Icon(Icons.emergency_rounded, color: Colors.white),
+        if (_sosAlerts.isEmpty)
+          const Text('No SOS events recorded.', style: TextStyle(color: AppColors.textSecondary))
+        else
+          ..._sosAlerts.map((alert) {
+            final status = alert['status']?.toString() ?? 'active';
+            final sosId = alert['id']?.toString() ?? '';
+            return Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: status == 'active' ? AppColors.coralRed.withAlpha(120) : AppColors.cardBorder,
                 ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        alert['senior'],
-                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: AppColors.navy),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        alert['location'],
-                        style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                      ),
-                    ],
+              ),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    backgroundColor: status == 'active' ? AppColors.coralRed : AppColors.mintGreen,
+                    child: const Icon(Icons.emergency_rounded, color: Colors.white),
                   ),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.mintGreen,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${alert['senior_name'] ?? 'Senior'} (${status.toUpperCase()})',
+                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: AppColors.navy),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          alert['location']?.toString() ?? '',
+                          style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                        ),
+                      ],
+                    ),
                   ),
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Incident resolved in database.')),
-                    );
-                  },
-                  child: const Text('Resolve Incident'),
-                ),
-              ],
-            ),
-          );
-        }),
+                  if (status == 'active')
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(backgroundColor: AppColors.mintGreen, foregroundColor: Colors.white),
+                      onPressed: () => _resolveSosAlert(sosId),
+                      child: const Text('Resolve'),
+                    ),
+                ],
+              ),
+            );
+          }),
       ],
     );
   }
@@ -425,80 +530,59 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
-          'Registered Users (PostgreSQL)',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.navy),
+        Text(
+          'Registered Users (${_users.length}) • Payments (${_payments.length})',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.navy),
         ),
         const SizedBox(height: 12),
-        Container(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.cardBorder),
-          ),
-          child: ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: _recentUsers.length,
-            separatorBuilder: (_, __) => const Divider(height: 1),
-            itemBuilder: (context, index) {
-              final u = _recentUsers[index];
-              return ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: AppColors.primaryLight,
-                  child: Text(
-                    u['name'][0],
-                    style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.primaryBlue),
+        if (_users.isEmpty)
+          const Text('No registered users loaded.', style: TextStyle(color: AppColors.textSecondary))
+        else
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: AppColors.cardBorder),
+            ),
+            child: ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: _users.length,
+              separatorBuilder: (_, __) => const Divider(height: 1),
+              itemBuilder: (context, index) {
+                final u = _users[index];
+                final name = u['full_name']?.toString() ?? 'User';
+                final role = u['role']?.toString() ?? '';
+                final active = u['is_active'] == true;
+                return ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: AppColors.primaryLight,
+                    child: Text(
+                      name.isNotEmpty ? name[0].toUpperCase() : 'U',
+                      style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.primaryBlue),
+                    ),
                   ),
-                ),
-                title: Text(u['name'], style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.navy)),
-                subtitle: Text('${u['phone']} • Role: ${u['role']}', style: const TextStyle(fontSize: 12)),
-                trailing: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppColors.mintGreen.withAlpha(30),
-                    borderRadius: BorderRadius.circular(12),
+                  title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.navy)),
+                  subtitle: Text('${u['phone_number'] ?? ''} • Role: $role', style: const TextStyle(fontSize: 12)),
+                  trailing: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: active ? AppColors.mintGreen.withAlpha(30) : Colors.grey.withAlpha(30),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      active ? 'Active' : 'Inactive',
+                      style: TextStyle(
+                        color: active ? const Color(0xFF1B5E20) : AppColors.textSecondary,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11,
+                      ),
+                    ),
                   ),
-                  child: Text(
-                    u['status'],
-                    style: const TextStyle(color: Color(0xFF1B5E20), fontWeight: FontWeight.w700, fontSize: 11),
-                  ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildFeedRow({
-    required IconData icon,
-    required Color iconColor,
-    required String title,
-    required String subtitle,
-    required String time,
-  }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        CircleAvatar(
-          radius: 16,
-          backgroundColor: iconColor.withAlpha(30),
-          child: Icon(icon, color: iconColor, size: 18),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: AppColors.navy)),
-              const SizedBox(height: 2),
-              Text(subtitle, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-            ],
-          ),
-        ),
-        Text(time, style: const TextStyle(fontSize: 11, color: AppColors.textLight)),
       ],
     );
   }

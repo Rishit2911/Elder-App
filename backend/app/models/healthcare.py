@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timezone
 from typing import List, Optional
 from sqlalchemy import ARRAY, Boolean, Date, DECIMAL, ForeignKey, Integer, String, Text, Time
 from sqlalchemy.dialects.postgresql import UUID
@@ -30,7 +30,7 @@ class HealthRecord(Base, UUIDMixin):
     document_s3_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     document_file_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     document_mime_type: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class Prescription(Base, UUIDMixin):
@@ -44,7 +44,7 @@ class Prescription(Base, UUIDMixin):
     valid_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     document_s3_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
     medicines = relationship("Medicine", back_populates="prescription")
 
@@ -65,7 +65,7 @@ class Medicine(Base, UUIDMixin):
     remaining_quantity: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     total_quantity: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
     prescription = relationship("Prescription", back_populates="medicines")
     schedules = relationship("MedicineSchedule", back_populates="medicine", cascade="all, delete-orphan")
@@ -91,7 +91,7 @@ class MedicineLog(Base, UUIDMixin):
     senior_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("senior_profiles.id", ondelete="CASCADE"), index=True, nullable=False)
     scheduled_timestamp: Mapped[datetime] = mapped_column(index=True, nullable=False)
     status: Mapped[str] = mapped_column(String(30), index=True, nullable=False)  # taken, missed, skipped, snoozed
-    logged_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    logged_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
     acknowledged_by_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
@@ -116,7 +116,7 @@ class HealthDocumentRecord(Base, UUIDMixin):
     file_mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
     file_size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_family_shared: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class SeniorAllergyCondition(Base, UUIDMixin):
@@ -127,6 +127,6 @@ class SeniorAllergyCondition(Base, UUIDMixin):
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     severity: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # e.g. "Severe", "Mild", "Chronic 5 years"
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 

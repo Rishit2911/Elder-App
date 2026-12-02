@@ -27,7 +27,12 @@ class SpeechService:
         self.audio_dir.mkdir(parents=True, exist_ok=True)
 
     def validate_audio_file(self, filename: str, file_size: int) -> None:
-        """Validates that uploaded file has an allowed audio extension and does not exceed size limit."""
+        """Validates that uploaded file is non-empty, has an allowed audio extension, and fits size limit."""
+        if file_size <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded audio file is empty."
+            )
         ext = Path(filename).suffix.lower()
         if ext not in ALLOWED_AUDIO_EXTENSIONS:
             raise HTTPException(
@@ -36,7 +41,7 @@ class SpeechService:
             )
         if file_size > MAX_AUDIO_SIZE_BYTES:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail=f"Audio file size exceeds limit of 25MB."
             )
 
@@ -47,7 +52,7 @@ class SpeechService:
         language: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        Transcribes speech audio into text using OpenAI Whisper API or Mock fallback.
+        Transcribes speech audio into text using OpenAI Whisper API or deterministic fallback.
         """
         api_key = settings.AI_API_KEY or settings.OPENAI_API_KEY
 
@@ -78,14 +83,16 @@ class SpeechService:
                         return {
                             "transcription": text,
                             "detected_language": detected_lang,
-                            "confidence": 0.95
+                            "confidence": 0.95,
+                            "provider": "openai",
+                            "is_mock": False
                         }
                     else:
                         logger.warning(f"Whisper API error {resp.status_code}: {resp.text}")
             except Exception as e:
-                logger.warning(f"Whisper transcription failed ({e}); falling back to mock STT.")
+                logger.warning(f"Whisper transcription failed ({e}); falling back to deterministic mock STT.")
 
-        # Mock / Simulation Fallback
+        # Deterministic offline fallback when OpenAI Whisper is unavailable
         mock_text = "आज मेरी दवाइयाँ कौन सी हैं?"
         # Simple heuristic if filename hints at intent
         lower_fn = filename.lower()
@@ -101,7 +108,9 @@ class SpeechService:
         return {
             "transcription": mock_text,
             "detected_language": "hi",
-            "confidence": 1.0
+            "confidence": 1.0,
+            "provider": "mock",
+            "is_mock": True
         }
 
     async def synthesize_speech(

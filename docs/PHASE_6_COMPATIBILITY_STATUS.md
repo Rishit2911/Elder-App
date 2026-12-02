@@ -40,9 +40,9 @@ Phase 6 introduces healthcare memberships and digital payment transactions via R
 
 | Plan Tier | Monthly Price | Annual Price | Discount | Features & Benefits | Target Demographic |
 |---|---|---|---|---|---|
-| **Basic Care** | ₹999 | ₹9,990 | 17% | 24x7 SOS Alert, Medicine reminders, RAM AI (50 queries/mo), 1 Free Doctor Tele-consult/mo. | Independent seniors wanting basic digital monitoring. |
-| **Family Care** *(Most Popular)* | ₹1,999 | ₹19,990 | 17% | Unlimited family linking, Real-time health dashboard, Unlimited RAM AI, 3 Free Consults, 2 Home nurse visits/mo, Fall detection alerts. | Families managing elderly parents remotely. |
-| **Premium Care** | ₹3,499 | ₹34,990 | 17% | Dedicated Care Manager (Mon–Sat 8am–8pm), Unlimited Consults, 8 Home nurse visits/mo, 2 Lab collections/mo, 24x7 Doctor on Call. | Seniors requiring dedicated concierge geriatric care. |
+| **Basic Care** | ₹999 | ₹9,990 | 17% | 24x7 SOS Alert, Medicine reminders, Bilingual RAM AI, Doctor clinic directory, Emergency contact alerts. | Independent seniors wanting basic digital monitoring. |
+| **Family Care** *(Most Popular)* | ₹1,999 | ₹19,990 | 17% | Unlimited family linking, Family health dashboard, Encrypted Health Vault, Caregiver Marketplace access, Doctor clinic directory. | Families managing elderly parents remotely. |
+| **Premium Care** | ₹3,499 | ₹34,990 | 17% | Priority caregiver matching & scheduling, Unlimited RAM AI, Dedicated helpline guidance, Visit reports & vitals history, Multi-device sync. | Seniors requiring dedicated care coordination. |
 
 ---
 
@@ -80,7 +80,7 @@ On the backend, `POST /api/v1/payments/create-order` converts this to integer pa
 ## 5. Automated Verification Evidence
 
 * **Test Suite:** `backend/tests/test_phase6_payments_subscriptions.py`
-* **Test Count:** 7 tests passing in 0.22 seconds.
+* **Test Count:** 11 tests passing (including legacy gateway aliases, HMAC 422 rejection, and scope boundary assertions).
 * **Verified Endpoints:**
   - `GET /subscriptions/plans` (Returns plans catalog)
   - `GET /subscriptions/current` (Handles active and none states)

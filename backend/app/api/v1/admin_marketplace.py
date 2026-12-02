@@ -1,14 +1,17 @@
 import uuid
+from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import require_roles
 from app.database.connection import get_db
-from app.models.caregivers import Booking, CaregiverVerificationDocument, Service
-from app.models.users import CaregiverProfile
-from app.models.payments import Review
+from app.models.caregivers import Booking, CaregiverVerificationDocument, MarketplaceDispute, Service
+from app.models.emergency import SOSEvent
+from app.models.users import CaregiverProfile, FamilyProfile, SeniorProfile, User
+from app.models.payments import Payment, Review, Subscription
 from app.schemas.caregivers import (
     AdminReviewDecision, BookingResponse, CaregiverPublicProfileResponse,
     DisputeResolveRequest, DisputeResponse, ReviewResponse, ServiceCreateRequest,
@@ -68,74 +71,69 @@ async def get_caregiver_verification_documents(
 @router.post("/caregivers/{caregiver_id}/approve", response_model=CaregiverPublicProfileResponse)
 async def approve_caregiver(
     caregiver_id: uuid.UUID,
-    current_user: dict = Depends(require_roles(["admin"])),
+    current_user: User = Depends(require_roles(["admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Admin approves a caregiver. Sets status to 'approved' and enables bookings.
     """
-    admin_id = uuid.UUID(current_user["sub"])
-    return await caregiver_service.admin_update_caregiver_status(db, caregiver_id, admin_id, "approve")
+    return await caregiver_service.admin_update_caregiver_status(db, caregiver_id, current_user.id, "approve")
 
 
 @router.post("/caregivers/{caregiver_id}/reject", response_model=CaregiverPublicProfileResponse)
 async def reject_caregiver(
     caregiver_id: uuid.UUID,
     payload: Optional[AdminReviewDecision] = None,
-    current_user: dict = Depends(require_roles(["admin"])),
+    current_user: User = Depends(require_roles(["admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Admin rejects a caregiver application with an audit reason.
     """
-    admin_id = uuid.UUID(current_user["sub"])
     reason = payload.reason if payload else "Application does not meet platform verification standards"
-    return await caregiver_service.admin_update_caregiver_status(db, caregiver_id, admin_id, "reject", reason)
+    return await caregiver_service.admin_update_caregiver_status(db, caregiver_id, current_user.id, "reject", reason)
 
 
 @router.post("/caregivers/{caregiver_id}/request-resubmission", response_model=CaregiverPublicProfileResponse)
 async def request_document_resubmission(
     caregiver_id: uuid.UUID,
     payload: Optional[AdminReviewDecision] = None,
-    current_user: dict = Depends(require_roles(["admin"])),
+    current_user: User = Depends(require_roles(["admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Admin requests clearer or updated verification documents from caregiver.
     """
-    admin_id = uuid.UUID(current_user["sub"])
     reason = payload.reason if payload else "Uploaded documents are blurry or incomplete"
-    return await caregiver_service.admin_update_caregiver_status(db, caregiver_id, admin_id, "request_resubmission", reason)
+    return await caregiver_service.admin_update_caregiver_status(db, caregiver_id, current_user.id, "request_resubmission", reason)
 
 
 @router.post("/caregivers/{caregiver_id}/suspend", response_model=CaregiverPublicProfileResponse)
 async def suspend_caregiver(
     caregiver_id: uuid.UUID,
     payload: Optional[AdminReviewDecision] = None,
-    current_user: dict = Depends(require_roles(["admin"])),
+    current_user: User = Depends(require_roles(["admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Admin suspends a caregiver due to policy violations or complaints.
     Immediately hides caregiver from search and disables new bookings.
     """
-    admin_id = uuid.UUID(current_user["sub"])
     reason = payload.reason if payload else "Suspended by administration"
-    return await caregiver_service.admin_update_caregiver_status(db, caregiver_id, admin_id, "suspend", reason)
+    return await caregiver_service.admin_update_caregiver_status(db, caregiver_id, current_user.id, "suspend", reason)
 
 
 @router.post("/caregivers/verification-documents/{doc_id}/review", response_model=VerificationDocumentResponse)
 async def review_single_document(
     doc_id: uuid.UUID,
     payload: AdminReviewDecision,
-    current_user: dict = Depends(require_roles(["admin"])),
+    current_user: User = Depends(require_roles(["admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Admin reviews and approves or rejects an individual verification document.
     """
-    admin_id = uuid.UUID(current_user["sub"])
-    return await caregiver_service.admin_review_document(db, doc_id, admin_id, payload.decision, payload.reason)
+    return await caregiver_service.admin_review_document(db, doc_id, current_user.id, payload.decision, payload.reason)
 
 
 # ==============================================================================
@@ -207,14 +205,13 @@ async def admin_list_disputes(
 async def admin_resolve_dispute(
     dispute_id: uuid.UUID,
     payload: DisputeResolveRequest,
-    current_user: dict = Depends(require_roles(["admin"])),
+    current_user: User = Depends(require_roles(["admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Admin resolves or closes a dispute with audit resolution notes.
     """
-    admin_id = uuid.UUID(current_user["sub"])
-    return await dispute_service.resolve_dispute(db, dispute_id, admin_id, payload)
+    return await dispute_service.resolve_dispute(db, dispute_id, current_user.id, payload)
 
 
 # ==============================================================================
@@ -303,3 +300,149 @@ async def admin_list_payments(
             for p in result["items"]
         ]
     }
+
+
+# ==============================================================================
+# 8. ADMIN PLATFORM OVERVIEW, SOS CONSOLE & SAFE USER DIRECTORY
+# ==============================================================================
+
+class AdminSosResolveBody(BaseModel):
+    resolution_status: str = "resolved"
+    notes: Optional[str] = "Resolved by administrator"
+
+
+@router.get("/overview")
+async def admin_platform_overview(
+    current_user: User = Depends(require_roles(["admin"])),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Real PostgreSQL platform telemetry & queue counts for AdminDashboardScreen.
+    Returns exact DB counts (no fabricated statistics).
+    """
+    total_users = int((await db.execute(select(func.count(User.id)))).scalar() or 0)
+    senior_citizens = int((await db.execute(select(func.count(User.id)).where(User.role == "senior"))).scalar() or 0)
+    family_members = int((await db.execute(select(func.count(User.id)).where(User.role.in_(["family", "family_member"])))).scalar() or 0)
+    verified_caregivers = int((await db.execute(select(func.count(CaregiverProfile.id)).where(CaregiverProfile.verification_status == "approved"))).scalar() or 0)
+    pending_caregivers = int((await db.execute(select(func.count(CaregiverProfile.id)).where(CaregiverProfile.verification_status.in_(["pending", "under_review", "resubmission_required"])))).scalar() or 0)
+    active_sos_events = int((await db.execute(select(func.count(SOSEvent.id)).where(SOSEvent.status == "active"))).scalar() or 0)
+    pending_bookings = int((await db.execute(select(func.count(Booking.id)).where(Booking.status == "requested"))).scalar() or 0)
+    total_bookings = int((await db.execute(select(func.count(Booking.id)))).scalar() or 0)
+    open_disputes = int((await db.execute(select(func.count(MarketplaceDispute.id)).where(MarketplaceDispute.status.in_(["open", "under_review"])))).scalar() or 0)
+    active_subscriptions = int((await db.execute(select(func.count(Subscription.id)).where(Subscription.status == "active"))).scalar() or 0)
+    captured_payments_count = int((await db.execute(select(func.count(Payment.id)).where(Payment.status.in_(["captured", "paid"])))).scalar() or 0)
+
+    return {
+        "success": True,
+        "total_users": total_users,
+        "senior_citizens": senior_citizens,
+        "family_members": family_members,
+        "verified_caregivers": verified_caregivers,
+        "pending_caregivers": pending_caregivers,
+        "active_sos_events": active_sos_events,
+        "pending_bookings": pending_bookings,
+        "total_bookings": total_bookings,
+        "open_disputes": open_disputes,
+        "active_subscriptions": active_subscriptions,
+        "captured_payments_count": captured_payments_count,
+    }
+
+
+@router.get("/sos-alerts")
+async def admin_list_sos_alerts(
+    status_filter: Optional[str] = Query(None, pattern="^(active|acknowledged|resolved|false_alarm)$"),
+    limit: int = Query(50, ge=1, le=100),
+    current_user: User = Depends(require_roles(["admin"])),
+    db: AsyncSession = Depends(get_db)
+):
+    """List SOS emergency incidents joined with senior profile info."""
+    stmt = (
+        select(SOSEvent, SeniorProfile)
+        .outerjoin(SeniorProfile, SeniorProfile.id == SOSEvent.senior_id)
+        .order_by(SOSEvent.triggered_at.desc())
+        .limit(limit)
+    )
+    if status_filter:
+        stmt = stmt.where(SOSEvent.status == status_filter)
+
+    rows = (await db.execute(stmt)).all()
+    alerts = []
+    for sos, sp in rows:
+        alerts.append({
+            "id": str(sos.id),
+            "senior_id": str(sos.senior_id),
+            "senior_name": sp.full_name if sp else "Senior Citizen",
+            "location": sos.approximate_address or f"{float(sos.latitude):.4f}, {float(sos.longitude):.4f}",
+            "trigger_source": sos.trigger_source,
+            "status": sos.status,
+            "triggered_at": sos.triggered_at.isoformat(),
+            "resolved_at": sos.resolved_at.isoformat() if sos.resolved_at else None,
+            "resolution_notes": sos.resolution_notes,
+        })
+
+    return {"success": True, "count": len(alerts), "alerts": alerts}
+
+
+@router.post("/sos-alerts/{sos_id}/resolve")
+async def admin_resolve_sos_alert(
+    sos_id: uuid.UUID,
+    payload: Optional[AdminSosResolveBody] = None,
+    current_user: User = Depends(require_roles(["admin"])),
+    db: AsyncSession = Depends(get_db)
+):
+    """Admin marks an SOS emergency incident as resolved or false_alarm."""
+    sos = (await db.execute(select(SOSEvent).where(SOSEvent.id == sos_id))).scalars().first()
+    if not sos:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SOS event not found")
+
+    res_status = payload.resolution_status if payload else "resolved"
+    if res_status not in ("resolved", "false_alarm"):
+        raise HTTPException(status_code=400, detail="resolution_status must be 'resolved' or 'false_alarm'")
+
+    sos.status = res_status
+    sos.resolved_at = datetime.now(timezone.utc)
+    sos.resolved_by_user_id = current_user.id
+    sos.resolution_notes = (payload.notes if payload else None) or "Resolved by administrator"
+    await db.commit()
+    await db.refresh(sos)
+    return {"success": True, "id": str(sos.id), "status": sos.status}
+
+
+@router.get("/users")
+async def admin_list_users(
+    role: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    limit: int = Query(50, ge=1, le=100),
+    current_user: User = Depends(require_roles(["admin"])),
+    db: AsyncSession = Depends(get_db)
+):
+    """Safe paginated directory of registered users without credentials."""
+    query = select(User)
+    if role:
+        query = query.where(User.role == role)
+    query = query.order_by(User.created_at.desc()).offset((page - 1) * limit).limit(limit)
+    users = list((await db.execute(query)).scalars().all())
+
+    items = []
+    for u in users:
+        display_name = u.phone_number
+        if u.senior_profile and u.senior_profile.full_name:
+            display_name = u.senior_profile.full_name
+        elif u.family_profile and u.family_profile.full_name:
+            display_name = u.family_profile.full_name
+        elif u.caregiver_profile and u.caregiver_profile.full_name:
+            display_name = u.caregiver_profile.full_name
+        elif u.doctor_profile and u.doctor_profile.full_name:
+            display_name = u.doctor_profile.full_name
+        items.append({
+            "id": str(u.id),
+            "full_name": display_name,
+            "phone_number": u.phone_number,
+            "email": u.email,
+            "role": u.role,
+            "is_active": u.is_active,
+            "is_verified": u.is_verified,
+            "created_at": u.created_at.isoformat() if u.created_at else None,
+        })
+
+    return {"success": True, "page": page, "limit": limit, "count": len(items), "users": items}

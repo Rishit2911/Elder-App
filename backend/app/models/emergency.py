@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from sqlalchemy import Boolean, DECIMAL, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -17,14 +17,14 @@ class EmergencyContact(Base, UUIDMixin):
     relationship: Mapped[str] = mapped_column(String(50), nullable=False)
     priority_order: Mapped[int] = mapped_column(Integer, default=1, index=True, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class SOSEvent(Base, UUIDMixin):
     __tablename__ = "sos_events"
 
     senior_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("senior_profiles.id", ondelete="RESTRICT"), index=True, nullable=False)
-    triggered_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, index=True, nullable=False)
+    triggered_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), index=True, nullable=False)
     trigger_source: Mapped[str] = mapped_column(String(30), nullable=False)  # in_app_button, voice_assistant_keyword
     latitude: Mapped[float] = mapped_column(DECIMAL(10, 8), nullable=False)
     longitude: Mapped[float] = mapped_column(DECIMAL(11, 8), nullable=False)

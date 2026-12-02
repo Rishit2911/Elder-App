@@ -1,5 +1,5 @@
 import uuid
-from typing import List, Optional, Union
+from typing import List, Optional, Tuple, Union
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
@@ -71,6 +71,26 @@ async def get_current_user(
         )
 
     return user
+
+
+def resolve_user_identity(user: Union[User, dict]) -> Tuple[uuid.UUID, str]:
+    """Extract canonical (user_id, role) from either a User ORM model or JWT payload dict."""
+    if isinstance(user, dict):
+        sub = user.get("sub") or user.get("user_id")
+        if not sub:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token subject"
+            )
+        try:
+            uid = sub if isinstance(sub, uuid.UUID) else uuid.UUID(str(sub))
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Malformed token user identifier"
+            )
+        return uid, str(user.get("role", ""))
+    return user.id, str(user.role)
 
 
 def require_roles(allowed_roles: List[str]):

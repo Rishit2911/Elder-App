@@ -1,17 +1,15 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
+import '../../../core/utils/auth_navigation_helper.dart';
 import '../../../data/models/user_model.dart';
 import '../doctor/doctor_consultation_screen.dart';
 import '../caregiver_booking/book_caregiver_screen.dart';
 import '../hospitals/nearby_hospitals_screen.dart';
 import '../assistant/ai_assistant_screen.dart';
 import '../profile/senior_settings_screen.dart';
+import '../health_records/health_records_screen.dart';
 import '../subscriptions/subscription_plans_screen.dart';
-import '../../caregiver/caregiver_dashboard_screen.dart';
-import '../../family/family_dashboard_screen.dart';
-import '../../admin/admin_dashboard_screen.dart';
-import '../../auth/login_screen.dart';
 
 class MoreTab extends StatelessWidget {
   const MoreTab({super.key});
@@ -34,98 +32,109 @@ class MoreTab extends StatelessWidget {
           const SizedBox(height: 4),
           const Text(
             'Complete care ecosystem & preferences',
-            style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
+            style: TextStyle(
+              fontSize: 14,
+              color: AppColors.textSecondary,
+            ),
           ),
-
           const SizedBox(height: 18),
 
-          // Switch Persona Card for Client Review
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: AppColors.primaryLight,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: AppColors.primaryBlue.withAlpha(50)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Switch User Role (Evaluation)',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.navy,
+          // Switch Persona Card (Authorized Demo / Admin Only)
+          if (canSwitchPersona()) ...[
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppColors.primaryLight,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: AppColors.primaryBlue.withAlpha(50),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Switch User Role (Evaluation)',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.navy,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Preview the application from Family Member or Caregiver perspectives.',
-                  style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.familyRole,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        onPressed: () {
-                          Navigator.pushReplacement(
-                            context,
-                            MaterialPageRoute(builder: (_) => const FamilyDashboardScreen()),
-                          );
-                        },
-                        icon: const Icon(Icons.family_restroom_rounded, size: 16),
-                        label: const Text('Family View', style: TextStyle(fontSize: 12)),
-                      ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Preview the application from Family Member or Caregiver perspectives.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.textSecondary,
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.caregiverRole,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.familyRole,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          onPressed: () {
+                            navigateToProtectedDashboard(
+                              context,
+                              targetRole: UserRole.family,
+                              replace: true,
+                              isPersonaSwitch: true,
+                            );
+                          },
+                          icon: const Icon(
+                            Icons.family_restroom_rounded,
+                            size: 16,
+                          ),
+                          label: const Text(
+                            'Family View',
+                            style: TextStyle(fontSize: 12),
+                          ),
                         ),
-                        onPressed: () {
-                          Navigator.pushReplacement(
-                            context,
-                            MaterialPageRoute(builder: (_) => const CaregiverDashboardScreen()),
-                          );
-                        },
-                        icon: const Icon(Icons.volunteer_activism_rounded, size: 16),
-                        label: const Text('Caregiver View', style: TextStyle(fontSize: 12)),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.primaryBlue,
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.caregiverRole,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          onPressed: () {
+                            navigateToProtectedDashboard(
+                              context,
+                              targetRole: UserRole.caregiver,
+                              replace: true,
+                              isPersonaSwitch: true,
+                            );
+                          },
+                          icon: const Icon(
+                            Icons.volunteer_activism_rounded,
+                            size: 16,
+                          ),
+                          label: const Text(
+                            'Caregiver View',
+                            style: TextStyle(fontSize: 12),
+                          ),
                         ),
-                        onPressed: () {
-                          Navigator.pushReplacement(
-                            context,
-                            MaterialPageRoute(builder: (_) => const AdminDashboardScreen()),
-                          );
-                        },
-                        icon: const Icon(Icons.admin_panel_settings_rounded, size: 16),
-                        label: const Text('Admin View', style: TextStyle(fontSize: 12)),
                       ),
-                    ),
-                  ],
-                ),
-              ],
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
 
-          const SizedBox(height: 18),
+            const SizedBox(height: 18),
+          ],
 
           _buildServiceTile(
             title: 'Book a Caregiver',
@@ -136,7 +145,9 @@ class MoreTab extends StatelessWidget {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const BookCaregiverScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const BookCaregiverScreen(),
+                ),
               );
             },
           ),
@@ -150,7 +161,9 @@ class MoreTab extends StatelessWidget {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const NearbyHospitalsScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const NearbyHospitalsScreen(),
+                ),
               );
             },
           ),
@@ -164,13 +177,15 @@ class MoreTab extends StatelessWidget {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const DoctorConsultationScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const DoctorConsultationScreen(),
+                ),
               );
             },
           ),
 
           _buildServiceTile(
-            title: 'Ask RAM AI Assistant',
+            title: 'Ask IRA AI Assistant',
             subtitle: 'Voice-enabled healthcare & reminder assistant',
             icon: Icons.auto_awesome_rounded,
             iconColor: AppColors.mintGreen,
@@ -178,21 +193,43 @@ class MoreTab extends StatelessWidget {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const AIAssistantScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const AIAssistantScreen(),
+                ),
               );
             },
           ),
 
+          // Phase 4: Health Records
+          _buildServiceTile(
+            title: 'Health Vault & Prescriptions',
+            subtitle: 'Lab reports, paper slips & medical allergies',
+            icon: Icons.receipt_long_rounded,
+            iconColor: AppColors.primaryBlue,
+            bgColor: const Color(0xFFEFF6FF),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const HealthRecordsScreen(),
+                ),
+              );
+            },
+          ),
+
+          // Phase 6: Subscription Management
           _buildServiceTile(
             title: 'Elderly Seva Care Membership',
-            subtitle: 'Explore 24x7 emergency & doctor coverage plans',
+            subtitle: 'Manage subscriptions, billing and plans',
             icon: Icons.workspace_premium_rounded,
             iconColor: const Color(0xFFD97706),
             bgColor: const Color(0xFFFFFBEB),
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const SubscriptionPlansScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const SubscriptionPlansScreen(),
+                ),
               );
             },
           ),
@@ -206,7 +243,9 @@ class MoreTab extends StatelessWidget {
             onTap: () {
               Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const SeniorSettingsScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const SeniorSettingsScreen(),
+                ),
               );
             },
           ),
@@ -219,19 +258,20 @@ class MoreTab extends StatelessWidget {
             child: OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
                 foregroundColor: AppColors.coralRed,
-                side: const BorderSide(color: AppColors.coralRed),
+                side: const BorderSide(
+                  color: AppColors.coralRed,
+                ),
                 padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
               ),
-              onPressed: () {
-                Navigator.pushAndRemoveUntil(
-                  context,
-                  MaterialPageRoute(builder: (_) => const LoginScreen(initialRole: UserRole.senior)),
-                  (route) => false,
-                );
-              },
+              onPressed: () => performSignOut(context, initialRole: UserRole.senior),
               icon: const Icon(Icons.logout_rounded),
-              label: const Text('Sign Out', style: TextStyle(fontWeight: FontWeight.w700)),
+              label: const Text(
+                'Sign Out',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
             ),
           ),
         ],
@@ -262,10 +302,17 @@ class MoreTab extends StatelessWidget {
         ],
       ),
       child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 8,
+        ),
         leading: CircleAvatar(
           backgroundColor: bgColor,
-          child: Icon(icon, color: iconColor, size: 24),
+          child: Icon(
+            icon,
+            color: iconColor,
+            size: 24,
+          ),
         ),
         title: Text(
           title,
@@ -279,10 +326,13 @@ class MoreTab extends StatelessWidget {
           subtitle,
           style: AppTextStyles.bodySmall,
         ),
-        trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16, color: AppColors.textLight),
+        trailing: const Icon(
+          Icons.arrow_forward_ios_rounded,
+          size: 16,
+          color: AppColors.textLight,
+        ),
         onTap: onTap,
       ),
     );
   }
 }
-

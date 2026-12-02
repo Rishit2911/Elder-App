@@ -41,7 +41,7 @@ class CaregiverVerificationDocument(Base, UUIDMixin):
     reviewed_by_admin_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     rejection_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     reviewed_at: Mapped[Optional[datetime]] = mapped_column(nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class CaregiverAvailability(Base, UUIDMixin):
@@ -83,7 +83,7 @@ class BookingStatusHistory(Base, UUIDMixin):
     new_status: Mapped[str] = mapped_column(String(30), nullable=False)
     changed_by_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     reason_or_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class CaregiverVisitReport(Base, UUIDMixin):
@@ -103,7 +103,7 @@ class CaregiverVisitReport(Base, UUIDMixin):
     mood_observation: Mapped[str] = mapped_column(String(50), nullable=False)
     caregiver_notes: Mapped[str] = mapped_column(Text, nullable=False)
     report_photo_s3_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
     booking = relationship("Booking", back_populates="visit_report")
 

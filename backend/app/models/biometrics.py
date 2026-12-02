@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from sqlalchemy import Boolean, DECIMAL, ForeignKey, LargeBinary, String, Text
 from sqlalchemy.dialects.postgresql import UUID
@@ -17,8 +17,8 @@ class Device(Base, UUIDMixin):
     platform: Mapped[str] = mapped_column(String(20), nullable=False)  # android, ios, web
     device_model: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     app_version: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
-    last_active_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    last_active_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class RefreshToken(Base, UUIDMixin):
@@ -29,7 +29,7 @@ class RefreshToken(Base, UUIDMixin):
     token_hash: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(nullable=False)
     is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class LoginSession(Base, UUIDMixin):
@@ -41,7 +41,7 @@ class LoginSession(Base, UUIDMixin):
     user_agent: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_successful: Mapped[bool] = mapped_column(Boolean, nullable=False)
     failure_reason: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class FaceProfile(Base, UUIDMixin, TimestampMixin):

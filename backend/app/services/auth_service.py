@@ -4,14 +4,15 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 from fastapi import HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.security import (
     create_access_token, create_refresh_token, hash_password, verify_password
 )
-from app.models.biometrics import Device, RefreshToken
+from app.models.biometrics import Device, LoginSession, RefreshToken
 from app.models.payments import AuditLog
 from app.models.users import (
     CaregiverProfile, FamilyProfile, SeniorProfile, User, UserConsent
@@ -22,27 +23,91 @@ from app.schemas.auth import (
 )
 
 
+def _normalize_email(email: Optional[str]) -> Optional[str]:
+    """Return trimmed lowercase email or None if blank."""
+    if not email:
+        return None
+    cleaned = email.strip().lower()
+    return cleaned or None
+
+
+def _user_profile_options():
+    """Eager-load user role profiles for async sessions."""
+    return (
+        selectinload(User.senior_profile),
+        selectinload(User.family_profile),
+        selectinload(User.caregiver_profile),
+        selectinload(User.doctor_profile),
+    )
+
+
 class AuthService:
     """
     Production-grade Authentication Service implementing:
     - Argon2id password hashing
     - Unique login identifier lookups
     - JWT access & rotating refresh tokens
-    - Audit logging
+    - Audit & login session logging
     - Multi-role profile bootstrapping
     """
 
     @staticmethod
+    async def _ensure_unique_user(
+        db: AsyncSession,
+        phone_number: str,
+        email_clean: Optional[str],
+    ) -> None:
+        stmt_phone = select(User).where(User.phone_number == phone_number)
+        if (await db.execute(stmt_phone)).scalars().first():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A user with this mobile number is already registered"
+            )
+
+        if email_clean:
+            stmt_email = select(User).where(func.lower(User.email) == email_clean)
+            if (await db.execute(stmt_email)).scalars().first():
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="A user with this email address is already registered"
+                )
+
+    @staticmethod
+    def _record_login_session(
+        db: AsyncSession,
+        user_id: uuid.UUID,
+        *,
+        is_successful: bool,
+        auth_method: str = "password",
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+        failure_reason: Optional[str] = None,
+    ) -> None:
+        session_entry = LoginSession(
+            user_id=user_id,
+            auth_method=auth_method,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            is_successful=is_successful,
+            failure_reason=failure_reason,
+        )
+        db.add(session_entry)
+
+    @staticmethod
     async def get_user_by_identifier(db: AsyncSession, identifier: str) -> Optional[User]:
-        """Find user by email or phone number using indexed columns."""
+        """Find user by email or phone number using indexed columns and eager-loaded profiles."""
         clean_id = identifier.strip()
-        # If not an email, normalize digits
         norm_phone = re.sub(r"[^\d+]", "", clean_id) if "@" not in clean_id else clean_id
-        stmt = select(User).where(
-            or_(
-                User.phone_number == clean_id,
-                User.phone_number == norm_phone,
-                User.email == clean_id.lower()
+        email_id = clean_id.lower()
+        stmt = (
+            select(User)
+            .options(*_user_profile_options())
+            .where(
+                or_(
+                    User.phone_number == clean_id,
+                    User.phone_number == norm_phone,
+                    func.lower(User.email) == email_id
+                )
             )
         )
         result = await db.execute(stmt)
@@ -56,24 +121,8 @@ class AuthService:
         ip_address: Optional[str] = None
     ) -> User:
         """Register a user across any persona role."""
-        # Check phone uniqueness
-        stmt_phone = select(User).where(User.phone_number == payload.phone_number)
-        existing_phone = (await db.execute(stmt_phone)).scalars().first()
-        if existing_phone:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="A user with this mobile number is already registered"
-            )
-
-        email_clean = payload.email.lower() if payload.email else None
-        if email_clean:
-            stmt_email = select(User).where(User.email == email_clean)
-            existing_email = (await db.execute(stmt_email)).scalars().first()
-            if existing_email:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="A user with this email address is already registered"
-                )
+        email_clean = _normalize_email(payload.email)
+        await cls._ensure_unique_user(db, payload.phone_number, email_clean)
 
         hashed_pw = hash_password(payload.password) if payload.password else None
 
@@ -142,27 +191,14 @@ class AuthService:
         ip_address: Optional[str] = None
     ) -> Tuple[User, SeniorProfile]:
         """Register a senior citizen with full profile details."""
-        # Uniqueness checks
-        stmt = select(User).where(User.phone_number == payload.phone_number)
-        if (await db.execute(stmt)).scalars().first():
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="A user with this mobile number is already registered"
-            )
-
-        if payload.email:
-            stmt_e = select(User).where(User.email == payload.email)
-            if (await db.execute(stmt_e)).scalars().first():
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="A user with this email address is already registered"
-                )
+        email_clean = _normalize_email(payload.email)
+        await cls._ensure_unique_user(db, payload.phone_number, email_clean)
 
         hashed_pw = hash_password(payload.password) if payload.password else None
 
         user = User(
             phone_number=payload.phone_number,
-            email=payload.email,
+            email=email_clean,
             hashed_password=hashed_pw,
             role="senior",
             is_active=True,
@@ -182,7 +218,8 @@ class AuthService:
             address=payload.address or "Not Specified",
             city=payload.city or "Delhi",
             postal_code=payload.postal_code or "110001",
-            primary_language=payload.primary_language or "hi"
+            primary_language=payload.primary_language or "hi",
+            emergency_notes=payload.emergency_notes
         )
         db.add(profile)
 
@@ -211,25 +248,13 @@ class AuthService:
         ip_address: Optional[str] = None
     ) -> Tuple[User, FamilyProfile]:
         """Register a remote family member."""
-        stmt = select(User).where(User.phone_number == payload.phone_number)
-        if (await db.execute(stmt)).scalars().first():
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="A user with this mobile number is already registered"
-            )
-
-        if payload.email:
-            stmt_e = select(User).where(User.email == payload.email)
-            if (await db.execute(stmt_e)).scalars().first():
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="A user with this email address is already registered"
-                )
+        email_clean = _normalize_email(payload.email)
+        await cls._ensure_unique_user(db, payload.phone_number, email_clean)
 
         hashed_pw = hash_password(payload.password)
         user = User(
             phone_number=payload.phone_number,
-            email=payload.email,
+            email=email_clean,
             hashed_password=hashed_pw,
             role="family",
             is_active=True,
@@ -269,25 +294,13 @@ class AuthService:
         ip_address: Optional[str] = None
     ) -> Tuple[User, CaregiverProfile]:
         """Register a professional in-home caregiver / caretaker."""
-        stmt = select(User).where(User.phone_number == payload.phone_number)
-        if (await db.execute(stmt)).scalars().first():
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="A user with this mobile number is already registered"
-            )
-
-        if payload.email:
-            stmt_e = select(User).where(User.email == payload.email)
-            if (await db.execute(stmt_e)).scalars().first():
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="A user with this email address is already registered"
-                )
+        email_clean = _normalize_email(payload.email)
+        await cls._ensure_unique_user(db, payload.phone_number, email_clean)
 
         hashed_pw = hash_password(payload.password)
         user = User(
             phone_number=payload.phone_number,
-            email=payload.email,
+            email=email_clean,
             hashed_password=hashed_pw,
             role="caregiver",
             is_active=True,
@@ -329,9 +342,10 @@ class AuthService:
         identifier: str,
         password: str,
         expected_role: Optional[str] = None,
-        ip_address: Optional[str] = None
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
     ) -> User:
-        """Authenticate user with Argon2id verification."""
+        """Authenticate user with Argon2id verification and persist LoginSession."""
         user = await cls.get_user_by_identifier(db, identifier)
         if not user:
             raise HTTPException(
@@ -341,24 +355,47 @@ class AuthService:
             )
 
         if not user.is_active:
+            cls._record_login_session(
+                db, user.id, is_successful=False,
+                ip_address=ip_address, user_agent=user_agent,
+                failure_reason="account_inactive"
+            )
+            await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Account is inactive or disabled. Please contact support."
             )
 
         if expected_role and user.role != expected_role:
+            cls._record_login_session(
+                db, user.id, is_successful=False,
+                ip_address=ip_address, user_agent=user_agent,
+                failure_reason="role_mismatch"
+            )
+            await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"This account is registered as '{user.role}', not '{expected_role}'."
             )
 
         if not user.hashed_password:
+            cls._record_login_session(
+                db, user.id, is_successful=False,
+                ip_address=ip_address, user_agent=user_agent,
+                failure_reason="password_not_configured"
+            )
+            await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="This account does not have a password configured. Please use biometric face login."
             )
 
         if not verify_password(password, user.hashed_password):
+            cls._record_login_session(
+                db, user.id, is_successful=False,
+                ip_address=ip_address, user_agent=user_agent,
+                failure_reason="bad_password"
+            )
             audit = AuditLog(
                 actor_user_id=user.id,
                 target_entity_type="user",
@@ -375,7 +412,11 @@ class AuthService:
                 headers={"WWW-Authenticate": "Bearer"}
             )
 
-        # Audit successful login
+        # Persist successful login session & audit log
+        cls._record_login_session(
+            db, user.id, is_successful=True,
+            ip_address=ip_address, user_agent=user_agent
+        )
         audit = AuditLog(
             actor_user_id=user.id,
             target_entity_type="user",
@@ -393,22 +434,27 @@ class AuthService:
         cls,
         db: AsyncSession,
         user: User,
-        device_uuid: str = "default-device"
+        device_uuid: str = "default-device",
+        platform: str = "android"
     ) -> TokenResponse:
         """Issue access JWT and store hashed rotating refresh token."""
-        # Ensure device record exists
+        clean_platform = platform if platform in ("android", "ios", "web") else "android"
+        # Ensure device record exists with accurate platform
         stmt_dev = select(Device).where(Device.user_id == user.id, Device.device_uuid == device_uuid)
         device = (await db.execute(stmt_dev)).scalars().first()
         if not device:
             device = Device(
                 user_id=user.id,
                 device_uuid=device_uuid,
-                platform="android"
+                platform=clean_platform
             )
             db.add(device)
             await db.flush()
+        else:
+            device.platform = clean_platform
+            device.last_active_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
-        # Generate Access Token (15 min)
+        # Generate Access Token
         access_token = create_access_token(
             subject=str(user.id),
             role=user.role
@@ -428,17 +474,15 @@ class AuthService:
         db.add(refresh_record)
         await db.commit()
 
-        # Fetch display name safely
-        display_name = user.phone_number
-        try:
-            if user.role == "senior" and user.senior_profile:
-                display_name = user.senior_profile.full_name
-            elif user.role == "family" and user.family_profile:
-                display_name = user.family_profile.full_name
-            elif user.role == "caregiver" and user.caregiver_profile:
-                display_name = user.caregiver_profile.full_name
-        except Exception:
-            display_name = user.phone_number
+        # Resolve display name from eagerly loaded role profile
+        profile_map = {
+            "senior": user.senior_profile,
+            "family": user.family_profile,
+            "caregiver": user.caregiver_profile,
+            "doctor": user.doctor_profile,
+        }
+        role_profile = profile_map.get(user.role)
+        display_name = role_profile.full_name if role_profile and getattr(role_profile, "full_name", None) else user.phone_number
 
         return TokenResponse(
             access_token=access_token,
@@ -459,7 +503,8 @@ class AuthService:
         cls,
         db: AsyncSession,
         raw_refresh_token: str,
-        device_uuid: str = "default-device"
+        device_uuid: str = "default-device",
+        platform: str = "android"
     ) -> TokenResponse:
         """Rotate a refresh token, invalidating the old token and generating a new pair."""
         token_hash = hashlib.sha256(raw_refresh_token.encode("utf-8")).hexdigest()
@@ -477,8 +522,13 @@ class AuthService:
         # Revoke old token
         record.is_revoked = True
 
-        # Load user
-        user = await db.get(User, record.user_id)
+        # Load user with eager-loaded role profiles
+        stmt_user = (
+            select(User)
+            .options(*_user_profile_options())
+            .where(User.id == record.user_id)
+        )
+        user = (await db.execute(stmt_user)).scalars().first()
         if not user or not user.is_active:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -487,7 +537,7 @@ class AuthService:
 
         await db.commit()
         # Create fresh token pair
-        return await cls.create_tokens(db, user, device_uuid)
+        return await cls.create_tokens(db, user, device_uuid, platform=platform)
 
     @classmethod
     async def logout(

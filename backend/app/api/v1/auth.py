@@ -126,18 +126,21 @@ async def login(
     Accepts email or phone number, verifies Argon2id password hash,
     and returns a short-lived access JWT + rotating refresh token.
     """
-    ip = request.client.host if request.client else None
+    ip = request.client.host if request and request.client else None
+    user_agent = request.headers.get("user-agent") if request else None
     user = await AuthService.authenticate(
         db,
         identifier=payload.identifier,
         password=payload.password,
         expected_role=payload.role,
-        ip_address=ip
+        ip_address=ip,
+        user_agent=user_agent
     )
     tokens = await AuthService.create_tokens(
         db,
         user=user,
-        device_uuid=payload.device_uuid or "flutter-device"
+        device_uuid=payload.device_uuid or "flutter-device",
+        platform=payload.platform
     )
     return StandardResponse(
         success=True,
@@ -159,7 +162,8 @@ async def refresh_token(
     tokens = await AuthService.rotate_refresh_token(
         db,
         raw_refresh_token=payload.refresh_token,
-        device_uuid=payload.device_uuid or "flutter-device"
+        device_uuid=payload.device_uuid or "flutter-device",
+        platform=payload.platform or "android"
     )
     return StandardResponse(
         success=True,

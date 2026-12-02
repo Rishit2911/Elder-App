@@ -29,15 +29,27 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
 
   Future<void> _loadData() async {
     setState(() => _isLoading = true);
-    final sub = await _subscriptionService.getCurrentSubscription();
-    final txs = await _subscriptionService.getTransactionHistory();
+    try {
+      final sub = await _subscriptionService.getCurrentSubscription();
+      final txs = await _subscriptionService.getTransactionHistory();
 
-    if (mounted) {
-      setState(() {
-        _subscription = sub;
-        _transactions = txs;
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _subscription = sub;
+          _transactions = txs;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isLoading = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString().replaceFirst('Exception: ', '')),
+            backgroundColor: AppColors.coralRed,
+          ),
+        );
+      }
     }
   }
 
@@ -65,8 +77,8 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
             ),
             const SizedBox(height: 8),
             const Text(
-              'You will retain your benefits until the end of your billing cycle. '
-              'Automatic renewals will be disabled, and 24x7 doctor consultations will revert to standard fee.',
+              'You will retain your plan benefits until the end of your current billing cycle. '
+              'Automatic renewals will be disabled immediately.',
               style: TextStyle(fontSize: 13.5, color: AppColors.textSecondary, height: 1.4),
             ),
           ],
@@ -84,15 +96,27 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
             onPressed: () async {
               Navigator.pop(ctx);
               setState(() => _isLoading = true);
-              await _subscriptionService.cancelSubscription(subscriptionId: _subscription!.id);
-              await _loadData();
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Membership auto-renewal has been cancelled.'),
-                    backgroundColor: AppColors.navy,
-                  ),
-                );
+              try {
+                await _subscriptionService.cancelSubscription(subscriptionId: _subscription!.id);
+                await _loadData();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Membership auto-renewal has been cancelled.'),
+                      backgroundColor: AppColors.navy,
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  setState(() => _isLoading = false);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(e.toString().replaceFirst('Exception: ', '')),
+                      backgroundColor: AppColors.coralRed,
+                    ),
+                  );
+                }
               }
             },
             child: const Text('Confirm Cancel', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
