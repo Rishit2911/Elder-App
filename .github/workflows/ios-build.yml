@@ -22,22 +22,22 @@ jobs:
 
       - name: Get dependencies
         run: flutter pub get
-        working-directory: Elder-App
+        working-directory: .
 
       - name: Build iOS (no codesign)
         run: flutter build ios --release --no-codesign
-        working-directory: Elder-App
+        working-directory: .
 
       - name: Create IPA
         run: |
-          cd Elder-App/build/ios/iphoneos
+          cd build/ios/iphoneos
           mkdir -p Payload
           cp -r Runner.app Payload/
-          zip -r ../../../../app.ipa Payload
+          zip -r ../../../app.ipa Payload
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: ElderSeva-iOS
-          path: Elder-App/app.ipa
+          path: app.ipa
           retention-days: 7
