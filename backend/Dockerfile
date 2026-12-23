@@ -60,5 +60,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -f http://localhost:8000/health || exit 1
 
-CMD ["sh", "-c", "psql $(echo $DATABASE_URL | sed 's/+asyncpg//') -f init_db.sql && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"]
+CMD ["sh", "-c", "CLEAN_URL=$(echo $DATABASE_URL | sed 's/+asyncpg//') && (psql \"$CLEAN_URL\" -c 'SELECT 1 FROM users LIMIT 1;' >/dev/null 2>&1 && alembic upgrade head || (psql \"$CLEAN_URL\" -f init_db.sql && alembic stamp head)) && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1"]
 
