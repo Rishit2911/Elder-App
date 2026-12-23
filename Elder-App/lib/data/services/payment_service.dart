@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:razorpay_flutter/razorpay_flutter.dart';
+import '../../core/utils/paytm_checkout_bridge.dart';
 
 /// Payment Gateway Result Callbacks
 typedef OnPaymentSuccessCallback = void Function(
@@ -8,6 +9,20 @@ typedef OnPaymentSuccessCallback = void Function(
 typedef OnPaymentFailureCallback = void Function(
     int code, String message);
 typedef OnPaymentCancelledCallback = void Function();
+
+typedef OnPaytmCompletedCallback = void Function(
+    Map<String, dynamic> callbackPayload);
+typedef OnPaytmFailureCallback = void Function(
+    String code, String message);
+typedef PaytmCheckoutRunner = Future<PaytmCheckoutPlatformResult> Function({
+  required String mid,
+  required String orderId,
+  required String amount,
+  required String txnToken,
+  required String callbackUrl,
+  required bool isStaging,
+  required String checkoutHost,
+});
 
 /// Secure Payment Service handling Razorpay checkout and server-side verification.
 /// Strict Security Principle:
@@ -126,6 +141,70 @@ class PaymentService {
     } catch (e) {
       debugPrint('[PaymentService] Error opening checkout: $e');
       onFailure(-1, 'Failed to open payment gateway: $e');
+    }
+  }
+
+  @visibleForTesting
+  PaytmCheckoutRunner? testPaytmRunner;
+
+  /// Launch Paytm Checkout (All-in-One SDK on Android/iOS, CheckoutJS on Web).
+  /// Server-side transaction verification via /payments/paytm/verify is mandatory after return.
+  Future<void> openPaytmCheckout({
+    required String mid,
+    required String orderId,
+    required String amount,
+    required String txnToken,
+    required String callbackUrl,
+    required bool isStaging,
+    required String checkoutHost,
+    required OnPaytmCompletedCallback onCompleted,
+    required OnPaytmFailureCallback onFailure,
+    required OnPaymentCancelledCallback onCancelled,
+  }) async {
+    if (mid.isEmpty || orderId.isEmpty || txnToken.isEmpty) {
+      onFailure('PAYTM_PARAMS_MISSING', 'Paytm merchant or transaction token is missing.');
+      return;
+    }
+
+    final runner = testPaytmRunner ??
+        ({
+          required String mid,
+          required String orderId,
+          required String amount,
+          required String txnToken,
+          required String callbackUrl,
+          required bool isStaging,
+          required String checkoutHost,
+        }) =>
+            launchPaytmPlatformCheckout(
+              mid: mid,
+              orderId: orderId,
+              amount: amount,
+              txnToken: txnToken,
+              callbackUrl: callbackUrl,
+              isStaging: isStaging,
+              checkoutHost: checkoutHost,
+            );
+
+    final result = await runner(
+      mid: mid,
+      orderId: orderId,
+      amount: amount,
+      txnToken: txnToken,
+      callbackUrl: callbackUrl,
+      isStaging: isStaging,
+      checkoutHost: checkoutHost,
+    );
+
+    if (result.outcome == PaytmCheckoutOutcome.cancelled) {
+      onCancelled();
+    } else if (result.outcome == PaytmCheckoutOutcome.failed) {
+      onFailure(
+        result.errorCode ?? 'TXN_FAILURE',
+        result.errorMessage ?? 'Paytm checkout failed.',
+      );
+    } else {
+      onCompleted(result.callbackPayload);
     }
   }
 

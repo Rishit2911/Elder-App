@@ -91,20 +91,32 @@ async def _run_medicine_reminder_evaluation(
     redis_client: Optional[Any] = None,
     session: Optional[Any] = None
 ) -> Dict[str, Any]:
-    """Helper to run async database queries for medicine reminders."""
+    """Helper to run async database queries for medicine reminders and overdue missed-dose tracking."""
     if session is not None:
-        return await medicine_reminder_service.evaluate_and_dispatch_reminders(
+        res = await medicine_reminder_service.evaluate_and_dispatch_reminders(
             db=session,
             target_dt=target_dt,
             redis_client=redis_client
         )
+        missed_res = await medicine_reminder_service.mark_overdue_missed_doses(
+            db=session,
+            target_dt=target_dt,
+        )
+        res["missed_recorded"] = missed_res["missed_recorded"]
+        return res
 
     async with AsyncSessionLocal() as db_session:
-        return await medicine_reminder_service.evaluate_and_dispatch_reminders(
+        res = await medicine_reminder_service.evaluate_and_dispatch_reminders(
             db=db_session,
             target_dt=target_dt,
             redis_client=redis_client
         )
+        missed_res = await medicine_reminder_service.mark_overdue_missed_doses(
+            db=db_session,
+            target_dt=target_dt,
+        )
+        res["missed_recorded"] = missed_res["missed_recorded"]
+        return res
 
 
 @celery.task(bind=True, max_retries=3, default_retry_delay=10)

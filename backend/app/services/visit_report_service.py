@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import check_senior_rebac_access
 from app.models.caregivers import Booking, BookingStatusHistory, CaregiverVisitReport
+from app.models.healthcare import HealthRecord
 from app.models.users import CaregiverProfile
 from app.schemas.caregivers import VisitCheckInRequest, VisitReportCreateRequest
 from app.services.activity_service import activity_service
@@ -130,6 +131,33 @@ class VisitReportService:
             caregiver_notes=payload.caregiver_notes
         )
         db.add(report)
+
+        # Synchronize any recorded vitals into HealthRecord for senior & family overview
+        bp_sys: Optional[int] = None
+        bp_dia: Optional[int] = None
+        if payload.vital_blood_pressure and "/" in payload.vital_blood_pressure:
+            try:
+                parts = payload.vital_blood_pressure.strip().split("/")
+                bp_sys = int(parts[0])
+                bp_dia = int(parts[1])
+            except Exception:
+                bp_sys, bp_dia = None, None
+
+        if bp_sys is not None or payload.vital_pulse is not None or payload.vital_sugar is not None:
+            db.add(
+                HealthRecord(
+                    senior_id=booking.senior_id,
+                    title=f"Caregiver Shift Vitals ({caregiver.full_name})",
+                    record_type="vitals",
+                    recorded_at=now_utc,
+                    recorded_by_user_id=caregiver_user_id,
+                    vital_bp_systolic=bp_sys,
+                    vital_bp_diastolic=bp_dia,
+                    vital_heart_rate=payload.vital_pulse,
+                    vital_blood_glucose=payload.vital_sugar,
+                    notes=payload.caregiver_notes,
+                )
+            )
 
         # Complete booking
         previous_status = booking.status

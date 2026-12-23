@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.payments import AuditLog
 from app.models.caregivers import (
     CaregiverAvailability, CaregiverQualification,
     CaregiverUnavailableDate, CaregiverVerificationDocument, Service
@@ -112,6 +113,45 @@ class CaregiverService:
         await db.delete(slot)
         await db.commit()
         return True
+
+    @staticmethod
+    async def update_availability_slot(
+        db: AsyncSession,
+        caregiver_id: uuid.UUID,
+        slot_id: uuid.UUID,
+        payload: AvailabilitySlotCreate
+    ) -> CaregiverAvailability:
+        stmt = select(CaregiverAvailability).where(
+            CaregiverAvailability.id == slot_id,
+            CaregiverAvailability.caregiver_id == caregiver_id
+        )
+        slot = (await db.execute(stmt)).scalars().first()
+        if not slot:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Availability slot not found")
+
+        overlap_stmt = select(CaregiverAvailability).where(
+            CaregiverAvailability.caregiver_id == caregiver_id,
+            CaregiverAvailability.id != slot_id,
+            CaregiverAvailability.day_of_week == payload.day_of_week,
+            CaregiverAvailability.is_active == True,
+            and_(
+                CaregiverAvailability.start_time < payload.end_time,
+                CaregiverAvailability.end_time > payload.start_time
+            )
+        )
+        overlap = (await db.execute(overlap_stmt)).scalars().first()
+        if overlap:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Overlapping availability slot exists for day {payload.day_of_week} ({overlap.start_time}-{overlap.end_time})"
+            )
+
+        slot.day_of_week = payload.day_of_week
+        slot.start_time = payload.start_time
+        slot.end_time = payload.end_time
+        await db.commit()
+        await db.refresh(slot)
+        return slot
 
     @staticmethod
     async def list_unavailable_dates(db: AsyncSession, caregiver_id: uuid.UUID) -> List[CaregiverUnavailableDate]:
@@ -309,7 +349,7 @@ class CaregiverService:
         if not profile:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
 
-        if decision == "approve":
+        if decision in ("approve", "reinstate"):
             profile.verification_status = "approved"
             profile.police_clearance_verified = True
             profile.medical_training_verified = True
@@ -323,6 +363,15 @@ class CaregiverService:
             profile.verification_status = "suspended"
             profile.is_available_for_hire = False
 
+        db.add(
+            AuditLog(
+                actor_user_id=admin_id,
+                target_entity_type="caregiver_profile",
+                target_entity_id=profile.id,
+                action=f"ADMIN_CAREGIVER_{decision.upper()}",
+                details_json={"reason": reason} if reason else None,
+            )
+        )
         await db.commit()
         await db.refresh(profile)
         return profile

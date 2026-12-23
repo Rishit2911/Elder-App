@@ -240,6 +240,43 @@ class ApiService {
     }
   }
 
+  /// POST /api/v1/bookings/{bookingId}/cancel
+  Future<Map<String, dynamic>> cancelBooking(String bookingId, {String? reason}) async {
+    try {
+      final uri = Uri.parse('$baseUrl/bookings/$bookingId/cancel');
+      final body = jsonEncode({if (reason != null && reason.isNotEmpty) 'reason': reason});
+      final res = await _send((h) => _client.post(uri, headers: h, body: body))
+          .timeout(const Duration(seconds: 5));
+      return _parseResponse(res);
+    } catch (e) {
+      debugPrint('[ApiService] cancelBooking error: $e');
+      rethrow;
+    }
+  }
+
+  /// POST /api/v1/bookings/{bookingId}/reschedule
+  Future<Map<String, dynamic>> rescheduleBooking({
+    required String bookingId,
+    required String newStartDatetime,
+    required String newEndDatetime,
+    String? reason,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/bookings/$bookingId/reschedule');
+      final body = jsonEncode({
+        'new_start_datetime': newStartDatetime,
+        'new_end_datetime': newEndDatetime,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+      });
+      final res = await _send((h) => _client.post(uri, headers: h, body: body))
+          .timeout(const Duration(seconds: 5));
+      return _parseResponse(res);
+    } catch (e) {
+      debugPrint('[ApiService] rescheduleBooking error: $e');
+      rethrow;
+    }
+  }
+
   /// POST /api/v1/bookings/{bookingId}/visit-report
   Future<Map<String, dynamic>> submitVisitReport({
     required String bookingId,
@@ -363,15 +400,27 @@ class ApiService {
 
   /// GET /api/v1/consultations/nearby-hospitals
   Future<Map<String, dynamic>> getNearbyHospitals({
-    double latitude = 26.9124,
-    double longitude = 75.7873,
+    double? latitude,
+    double? longitude,
+    String? locationQuery,
     double radiusKm = 10.0,
   }) async {
     try {
-      final uri = Uri.parse(
-          '$baseUrl/consultations/nearby-hospitals?latitude=$latitude&longitude=$longitude&radius_km=$radiusKm');
+      final params = <String, String>{
+        'radius_km': radiusKm.toString(),
+      };
+      if (latitude != null && longitude != null) {
+        params['latitude'] = latitude.toString();
+        params['longitude'] = longitude.toString();
+      } else if (locationQuery != null && locationQuery.trim().isNotEmpty) {
+        params['location_query'] = locationQuery.trim();
+      } else {
+        throw Exception('GPS coordinates or manual location required to search nearby hospitals.');
+      }
+      final uri = Uri.parse('$baseUrl/consultations/nearby-hospitals')
+          .replace(queryParameters: params);
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 15));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getNearbyHospitals error: $e');
@@ -379,13 +428,84 @@ class ApiService {
     }
   }
 
-  /// GET /api/v1/consultations/doctors
-  Future<Map<String, dynamic>> getDoctors({String? specialization}) async {
+  /// GET /api/v1/consultations/detect-location
+  Future<Map<String, dynamic>> detectApproximateLocation() async {
     try {
-      final specParam = specialization != null ? '?specialization=${Uri.encodeComponent(specialization)}' : '';
-      final uri = Uri.parse('$baseUrl/consultations/doctors$specParam');
+      final uri = Uri.parse('$baseUrl/consultations/detect-location');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 6));
+      return _parseResponse(res);
+    } catch (e) {
+      debugPrint('[ApiService] detectApproximateLocation error: $e');
+      rethrow;
+    }
+  }
+
+  /// GET /api/v1/consultations/my-location
+  Future<Map<String, dynamic>> getSavedLocation() async {
+    try {
+      final uri = Uri.parse('$baseUrl/consultations/my-location');
+      final res = await _send((h) => _client.get(uri, headers: h))
+          .timeout(const Duration(seconds: 6));
+      return _parseResponse(res);
+    } catch (e) {
+      debugPrint('[ApiService] getSavedLocation error: $e');
+      rethrow;
+    }
+  }
+
+  /// PUT /api/v1/consultations/my-location
+  Future<Map<String, dynamic>> saveUserLocation({
+    double? latitude,
+    double? longitude,
+    String? locationQuery,
+    String? city,
+    String? postalCode,
+  }) async {
+    try {
+      final uri = Uri.parse('$baseUrl/consultations/my-location');
+      final body = jsonEncode({
+        if (latitude != null) 'latitude': latitude,
+        if (longitude != null) 'longitude': longitude,
+        if (locationQuery != null && locationQuery.trim().isNotEmpty)
+          'location_query': locationQuery.trim(),
+        if (city != null && city.trim().isNotEmpty) 'city': city.trim(),
+        if (postalCode != null && postalCode.trim().isNotEmpty) 'postal_code': postalCode.trim(),
+      });
+      final res = await _send((h) => _client.put(uri, headers: h, body: body))
+          .timeout(const Duration(seconds: 8));
+      return _parseResponse(res);
+    } catch (e) {
+      debugPrint('[ApiService] saveUserLocation error: $e');
+      rethrow;
+    }
+  }
+
+  /// GET /api/v1/consultations/doctors
+  Future<Map<String, dynamic>> getDoctors({
+    String? specialization,
+    double? latitude,
+    double? longitude,
+    String? locationQuery,
+    double radiusKm = 10.0,
+  }) async {
+    try {
+      final params = <String, String>{};
+      if (specialization != null && specialization.trim().isNotEmpty) {
+        params['specialization'] = specialization.trim();
+      }
+      if (latitude != null && longitude != null) {
+        params['latitude'] = latitude.toString();
+        params['longitude'] = longitude.toString();
+        params['radius_km'] = radiusKm.toString();
+      } else if (locationQuery != null && locationQuery.trim().isNotEmpty) {
+        params['location_query'] = locationQuery.trim();
+        params['radius_km'] = radiusKm.toString();
+      }
+      final uri = Uri.parse('$baseUrl/consultations/doctors')
+          .replace(queryParameters: params.isEmpty ? null : params);
+      final res = await _send((h) => _client.get(uri, headers: h))
+          .timeout(const Duration(seconds: 15));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getDoctors error: $e');
@@ -507,9 +627,93 @@ class ApiService {
   Future<List<dynamic>> getMyCaregiverAvailability() async {
     final uri = Uri.parse('$baseUrl/caregivers/me/availability');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 6));
     final parsed = _parseResponse(res);
     return (parsed['data'] as List?) ?? [];
+  }
+
+  /// POST /api/v1/caregivers/me/availability
+  Future<Map<String, dynamic>> addCaregiverAvailabilitySlot({
+    required int dayOfWeek,
+    required String startTime,
+    required String endTime,
+  }) async {
+    final uri = Uri.parse('$baseUrl/caregivers/me/availability');
+    final body = jsonEncode({
+      'day_of_week': dayOfWeek,
+      'start_time': startTime,
+      'end_time': endTime,
+    });
+    final res = await _send((h) => _client.post(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// PUT /api/v1/caregivers/me/availability/{slotId}
+  Future<Map<String, dynamic>> updateCaregiverAvailabilitySlot(
+    String slotId, {
+    required int dayOfWeek,
+    required String startTime,
+    required String endTime,
+  }) async {
+    final uri = Uri.parse('$baseUrl/caregivers/me/availability/$slotId');
+    final body = jsonEncode({
+      'day_of_week': dayOfWeek,
+      'start_time': startTime,
+      'end_time': endTime,
+    });
+    final res = await _send((h) => _client.put(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// DELETE /api/v1/caregivers/me/availability/{slotId}
+  Future<Map<String, dynamic>> deleteCaregiverAvailabilitySlot(String slotId) async {
+    final uri = Uri.parse('$baseUrl/caregivers/me/availability/$slotId');
+    final res = await _send((h) => _client.delete(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// GET /api/v1/caregivers/me/verification-documents
+  Future<List<dynamic>> getMyCaregiverVerificationDocuments() async {
+    final uri = Uri.parse('$baseUrl/caregivers/me/verification-documents');
+    final res = await _send((h) => _client.get(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    final parsed = _parseResponse(res);
+    return (parsed['data'] as List?) ?? [];
+  }
+
+  /// POST /api/v1/caregivers/me/verification-documents
+  Future<Map<String, dynamic>> uploadCaregiverVerificationDocument({
+    required String documentType,
+    required String documentNumber,
+    required List<int> fileBytes,
+    required String filename,
+  }) async {
+    final uri = Uri.parse('$baseUrl/caregivers/me/verification-documents');
+    final res = await _auth.sendAuthenticatedRequest((headers) async {
+      final request = http.MultipartRequest('POST', uri);
+      if (headers.containsKey('Authorization')) {
+        request.headers['Authorization'] = headers['Authorization']!;
+      }
+      request.fields['document_type'] = documentType;
+      request.fields['document_number'] = documentNumber;
+      request.files.add(
+        http.MultipartFile.fromBytes('file', fileBytes, filename: filename),
+      );
+      final streamed = await request.send().timeout(const Duration(seconds: 15));
+      return await http.Response.fromStream(streamed);
+    });
+    return _parseResponse(res);
+  }
+
+  /// GET /api/v1/bookings/{bookingId}/visit-report
+  Future<Map<String, dynamic>> getBookingVisitReport(String bookingId) async {
+    final uri = Uri.parse('$baseUrl/bookings/$bookingId/visit-report');
+    final res = await _send((h) => _client.get(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
   }
 
   /// GET /api/v1/caregivers/me/bookings
@@ -651,6 +855,212 @@ class ApiService {
     return _parseResponse(res);
   }
 
+  /// GET /api/v1/admin/caregivers
+  Future<Map<String, dynamic>> getAllCaregiversAdmin({String? statusFilter}) async {
+    final query = statusFilter != null ? '?status_filter=$statusFilter' : '';
+    final uri = Uri.parse('$baseUrl/admin/caregivers$query');
+    final res = await _send((h) => _client.get(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// POST /api/v1/admin/caregivers/{caregiverId}/suspend
+  Future<Map<String, dynamic>> suspendCaregiver(String caregiverId, {String? reason}) async {
+    final uri = Uri.parse('$baseUrl/admin/caregivers/$caregiverId/suspend');
+    final body = jsonEncode({'decision': 'suspend', if (reason != null) 'reason': reason});
+    final res = await _send((h) => _client.post(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// POST /api/v1/admin/caregivers/{caregiverId}/reinstate
+  Future<Map<String, dynamic>> reinstateCaregiver(String caregiverId, {String? reason}) async {
+    final uri = Uri.parse('$baseUrl/admin/caregivers/$caregiverId/reinstate');
+    final body = jsonEncode({'decision': 'approve', if (reason != null) 'reason': reason});
+    final res = await _send((h) => _client.post(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// GET /api/v1/admin/doctors
+  Future<Map<String, dynamic>> getAllDoctorsAdmin() async {
+    final uri = Uri.parse('$baseUrl/admin/doctors');
+    final res = await _send((h) => _client.get(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// POST /api/v1/admin/doctors/{doctorId}/verify
+  Future<Map<String, dynamic>> verifyDoctorAdmin(String doctorId, {bool isVerified = true}) async {
+    final uri = Uri.parse('$baseUrl/admin/doctors/$doctorId/verify?is_verified=$isVerified');
+    final res = await _send((h) => _client.post(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// POST /api/v1/admin/doctors/{doctorId}/toggle-active
+  Future<Map<String, dynamic>> toggleDoctorActiveAdmin(String doctorId, {required bool isActive}) async {
+    final uri = Uri.parse('$baseUrl/admin/doctors/$doctorId/toggle-active?is_active=$isActive');
+    final res = await _send((h) => _client.post(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// GET /api/v1/admin/services
+  Future<List<dynamic>> getAdminServices() async {
+    final uri = Uri.parse('$baseUrl/admin/services');
+    final res = await _send((h) => _client.get(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    final parsed = _parseResponse(res);
+    return (parsed['data'] as List?) ?? [];
+  }
+
+  /// POST /api/v1/admin/services
+  Future<Map<String, dynamic>> createAdminService({
+    required String title,
+    required String category,
+    required String description,
+    required double baseHourlyRate,
+    int minimumHours = 2,
+  }) async {
+    final uri = Uri.parse('$baseUrl/admin/services');
+    final body = jsonEncode({
+      'title': title,
+      'category': category,
+      'description': description,
+      'base_hourly_rate': baseHourlyRate,
+      'minimum_hours': minimumHours,
+    });
+    final res = await _send((h) => _client.post(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// POST /api/v1/admin/users/{userId}/toggle-active
+  Future<Map<String, dynamic>> toggleUserActiveAdmin(String userId, {required bool isActive}) async {
+    final uri = Uri.parse('$baseUrl/admin/users/$userId/toggle-active?is_active=$isActive');
+    final res = await _send((h) => _client.post(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// GET /api/v1/consultations/doctors/me
+  Future<Map<String, dynamic>> getMyDoctorProfile() async {
+    final uri = Uri.parse('$baseUrl/consultations/doctors/me');
+    final res = await _send((h) => _client.get(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// PUT /api/v1/consultations/doctors/me
+  Future<Map<String, dynamic>> updateMyDoctorProfile({
+    String? specialization,
+    String? clinicAddress,
+    String? contactPhone,
+    double? consultationFee,
+    String? availableDays,
+    String? availableHours,
+  }) async {
+    final uri = Uri.parse('$baseUrl/consultations/doctors/me');
+    final body = jsonEncode({
+      if (specialization != null) 'specialization': specialization,
+      if (clinicAddress != null) 'clinic_address': clinicAddress,
+      if (contactPhone != null) 'contact_phone': contactPhone,
+      if (consultationFee != null) 'consultation_fee': consultationFee,
+      if (availableDays != null) 'available_days': availableDays,
+      if (availableHours != null) 'available_hours': availableHours,
+    });
+    final res = await _send((h) => _client.put(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// POST /api/v1/consultations/appointments/{appointmentId}/vitals
+  Future<Map<String, dynamic>> recordAppointmentVitals(
+    String appointmentId, {
+    int? bpSystolic,
+    int? bpDiastolic,
+    int? heartRate,
+    double? glucose,
+    double? spo2,
+    double? temperature,
+    String? notes,
+  }) async {
+    final uri = Uri.parse('$baseUrl/consultations/appointments/$appointmentId/vitals');
+    final body = jsonEncode({
+      if (bpSystolic != null) 'vital_bp_systolic': bpSystolic,
+      if (bpDiastolic != null) 'vital_bp_diastolic': bpDiastolic,
+      if (heartRate != null) 'vital_heart_rate': heartRate,
+      if (glucose != null) 'vital_blood_glucose': glucose,
+      if (spo2 != null) 'vital_oxygen_saturation': spo2,
+      if (temperature != null) 'vital_temperature': temperature,
+      if (notes != null && notes.isNotEmpty) 'notes': notes,
+    });
+    final res = await _send((h) => _client.post(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  // ---------------------------------------------------------------------------
+  // CLINIC CONSULTATION APPOINTMENTS (NO VIDEO TELECONSULTATION)
+  // ---------------------------------------------------------------------------
+
+  /// GET /api/v1/consultations/appointments
+  Future<Map<String, dynamic>> getClinicAppointments({String? seniorId}) async {
+    final query = (seniorId != null && seniorId.isNotEmpty) ? '?senior_id=$seniorId' : '';
+    final uri = Uri.parse('$baseUrl/consultations/appointments$query');
+    final res = await _send((h) => _client.get(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// POST /api/v1/consultations/appointments
+  Future<Map<String, dynamic>> createClinicAppointment({
+    required String doctorId,
+    required DateTime scheduledTime,
+    required String reason,
+    String appointmentType = 'clinic_visit',
+    String? seniorId,
+  }) async {
+    final uri = Uri.parse('$baseUrl/consultations/appointments');
+    final body = jsonEncode({
+      'doctor_id': doctorId,
+      if (seniorId != null && seniorId.isNotEmpty) 'senior_id': seniorId,
+      'scheduled_time': scheduledTime.toUtc().toIso8601String(),
+      'appointment_type': appointmentType,
+      'reason_for_consultation': reason,
+    });
+    final res = await _send((h) => _client.post(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// PATCH /api/v1/consultations/appointments/{appointmentId}/status
+  Future<Map<String, dynamic>> updateClinicAppointmentStatus(
+    String appointmentId, {
+    required String status,
+    DateTime? scheduledTime,
+    String? doctorNotes,
+  }) async {
+    final uri = Uri.parse('$baseUrl/consultations/appointments/$appointmentId/status');
+    final body = jsonEncode({
+      'status': status,
+      if (scheduledTime != null) 'scheduled_time': scheduledTime.toUtc().toIso8601String(),
+      if (doctorNotes != null) 'doctor_notes': doctorNotes,
+    });
+    final res = await _send((h) => _client.patch(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
+  /// POST /api/v1/family/links/{relationshipId}/revoke
+  Future<Map<String, dynamic>> revokeFamilyLink(String relationshipId) async {
+    final uri = Uri.parse('$baseUrl/family/links/$relationshipId/revoke');
+    final res = await _send((h) => _client.post(uri, headers: h))
+        .timeout(const Duration(seconds: 6));
+    return _parseResponse(res);
+  }
+
   // ---------------------------------------------------------------------------
   // RESPONSE HANDLER
   // ---------------------------------------------------------------------------
@@ -671,8 +1081,14 @@ class ApiService {
 
     String errorMsg = 'HTTP ${response.statusCode}';
     if (decoded is Map<String, dynamic>) {
-      if (decoded['detail'] != null) {
-        errorMsg = decoded['detail'].toString();
+      final detail = decoded['detail'];
+      if (detail is List && detail.isNotEmpty) {
+        final first = detail.first;
+        errorMsg = first is Map && first['msg'] != null
+            ? first['msg'].toString()
+            : detail.map((e) => e.toString()).join('; ');
+      } else if (detail != null) {
+        errorMsg = detail.toString();
       } else if (decoded['message'] != null) {
         errorMsg = decoded['message'].toString();
       }

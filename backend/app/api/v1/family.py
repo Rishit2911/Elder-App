@@ -1,23 +1,26 @@
 import os
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 import random
 import uuid
 from typing import List, Optional, Tuple
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import select, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.permissions import check_senior_rebac_access, get_current_user, get_current_user_payload
 from app.database.connection import get_db
+from app.models.appointments import DoctorAppointment
+from app.models.caregivers import Booking, Service
+from app.models.communication import ActivityLog, Notification
 from app.models.family import (
     FamilyRelationship, FamilyInvitation, AccessPermission,
     FamilyPhoto, FamilyNote
 )
-from app.models.healthcare import Medicine, MedicineSchedule, MedicineLog, HealthDocumentRecord
+from app.models.healthcare import Medicine, MedicineSchedule, MedicineLog, HealthDocumentRecord, HealthRecord
 from app.models.emergency import SOSEvent
-from app.models.users import SeniorProfile, User
+from app.models.users import CaregiverProfile, DoctorProfile, SeniorProfile, User
 from app.schemas.auth import StandardResponse
 from app.schemas.family import (
     FamilyInvitationCreate, FamilyLinkApproval,
@@ -26,6 +29,7 @@ from app.schemas.family import (
 from app.services.family_service import FamilyService
 from app.services.storage_service import storage_service, StorageFileNotFoundError
 from app.services.activity_service import activity_service
+from app.services.fcm_service import fcm_service
 
 MAX_PHOTO_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB limit
 MIN_PHOTO_SIZE_BYTES = 64
@@ -264,15 +268,88 @@ async def get_family_senior_overview(
     resolved_id = await _resolve_senior_id(senior_id, user_id, db)
     await check_senior_rebac_access(resolved_id, module="health_records", required_level="view_only", user=current_user, db=db)
 
-    # 1. Senior Profile Info
+    # 1. Senior Profile Info & Age
     sp_stmt = select(SeniorProfile).where(SeniorProfile.id == resolved_id)
     profile = (await db.execute(sp_stmt)).scalars().first()
+    senior_user = await db.get(User, profile.user_id) if profile else None
+
+    calculated_age = 0
+    if profile and profile.date_of_birth:
+        today_d = date.today()
+        calculated_age = (
+            today_d.year
+            - profile.date_of_birth.year
+            - ((today_d.month, today_d.day) < (profile.date_of_birth.month, profile.date_of_birth.day))
+        )
+
+    # Check family health_records sharing consent permission
+    has_health_consent = True
+    user_role = current_user.get("role", "")
+    if user_role in ("family", "family_member"):
+        rel = (
+            await db.execute(
+                select(FamilyRelationship)
+                .options(selectinload(FamilyRelationship.permissions))
+                .where(
+                    FamilyRelationship.senior_id == resolved_id,
+                    FamilyRelationship.family_user_id == user_id,
+                    FamilyRelationship.status == "active",
+                )
+            )
+        ).scalars().first()
+        if rel:
+            perm = next((p for p in (rel.permissions or []) if p.permission_module == "health_records"), None)
+            if perm and perm.access_level == "none":
+                has_health_consent = False
 
     # 2. Active SOS Alert
     sos_stmt = select(SOSEvent).where(SOSEvent.senior_id == resolved_id, SOSEvent.status == "active").order_by(desc(SOSEvent.triggered_at))
     active_sos = (await db.execute(sos_stmt)).scalars().first()
 
-    # 3. Today's Medicines & Adherence
+    # 3. Latest Health Vitals (if consented)
+    latest_vitals = None
+    if has_health_consent:
+        hr_stmt = (
+            select(HealthRecord)
+            .where(HealthRecord.senior_id == resolved_id)
+            .order_by(desc(HealthRecord.recorded_at))
+            .limit(10)
+        )
+        hr_rows = (await db.execute(hr_stmt)).scalars().all()
+        if hr_rows:
+            newest = hr_rows[0]
+            sys_val = newest.vital_bp_systolic
+            dia_val = newest.vital_bp_diastolic
+            hr_val = newest.vital_heart_rate
+            glu_val = newest.vital_blood_glucose
+            spo2_val = newest.vital_oxygen_saturation
+            temp_val = newest.vital_temperature
+            for row in hr_rows[1:]:
+                if sys_val is None and row.vital_bp_systolic is not None:
+                    sys_val = row.vital_bp_systolic
+                    dia_val = row.vital_bp_diastolic
+                if hr_val is None and row.vital_heart_rate is not None:
+                    hr_val = row.vital_heart_rate
+                if glu_val is None and row.vital_blood_glucose is not None:
+                    glu_val = row.vital_blood_glucose
+                if spo2_val is None and row.vital_oxygen_saturation is not None:
+                    spo2_val = row.vital_oxygen_saturation
+                if temp_val is None and row.vital_temperature is not None:
+                    temp_val = row.vital_temperature
+
+            latest_vitals = {
+                "title": newest.title,
+                "notes": newest.notes,
+                "recorded_at": newest.recorded_at.isoformat() if newest.recorded_at else None,
+                "vital_bp_systolic": sys_val,
+                "vital_bp_diastolic": dia_val,
+                "vital_heart_rate": hr_val,
+                "vital_blood_glucose": float(glu_val) if glu_val is not None else None,
+                "vital_oxygen_saturation": float(spo2_val) if spo2_val is not None else None,
+                "vital_temperature": float(temp_val) if temp_val is not None else None,
+            }
+
+    # 4. Today's Medicines & Adherence (taken / missed / skipped / pending)
     med_stmt = select(Medicine).options(selectinload(Medicine.schedules)).where(Medicine.senior_id == resolved_id, Medicine.is_active == True)
     medicines = (await db.execute(med_stmt)).scalars().all()
 
@@ -281,45 +358,135 @@ async def get_family_senior_overview(
     log_stmt = select(MedicineLog).where(MedicineLog.senior_id == resolved_id, MedicineLog.logged_at >= today_start)
     today_logs = (await db.execute(log_stmt)).scalars().all()
     taken_schedule_ids = {log.schedule_id for log in today_logs if log.status == "taken"}
+    missed_schedule_ids = {log.schedule_id for log in today_logs if log.status == "missed"}
+    skipped_schedule_ids = {log.schedule_id for log in today_logs if log.status == "skipped"}
 
     med_list = []
     taken_count = 0
+    missed_count = 0
     for m in medicines:
-        is_taken = any(s.id in taken_schedule_ids for s in m.schedules)
+        sched_ids = [s.id for s in m.schedules]
+        is_taken = any(sid in taken_schedule_ids for sid in sched_ids)
+        is_missed = (not is_taken) and any(sid in missed_schedule_ids for sid in sched_ids)
+        is_skipped = (not is_taken) and any(sid in skipped_schedule_ids for sid in sched_ids)
         if is_taken:
             taken_count += 1
+        elif is_missed:
+            missed_count += 1
         med_list.append({
             "id": str(m.id),
             "name": m.name,
             "dosage": m.dosage_strength,
             "time": m.schedules[0].time_of_day.strftime("%H:%M") if m.schedules else "08:00",
             "is_taken": is_taken,
+            "is_missed": is_missed,
+            "is_skipped": is_skipped,
             "remaining_quantity": m.remaining_quantity,
             "needs_refill": m.remaining_quantity <= 8
         })
 
-    # 4. Shared Medical Documents (is_family_shared == True)
-    doc_stmt = (
-        select(HealthDocumentRecord)
-        .where(HealthDocumentRecord.senior_id == resolved_id, HealthDocumentRecord.is_family_shared == True)
-        .order_by(desc(HealthDocumentRecord.document_date))
+    # 5. Upcoming Doctor Appointments
+    appt_stmt = (
+        select(DoctorAppointment, DoctorProfile)
+        .outerjoin(DoctorProfile, DoctorProfile.id == DoctorAppointment.doctor_id)
+        .where(
+            DoctorAppointment.senior_id == resolved_id,
+            DoctorAppointment.status.in_(["scheduled", "rescheduled"]),
+        )
+        .order_by(DoctorAppointment.scheduled_time.asc())
         .limit(5)
     )
-    shared_docs = (await db.execute(doc_stmt)).scalars().all()
+    appt_rows = (await db.execute(appt_stmt)).all()
+    upcoming_appointments = [
+        {
+            "id": str(appt.id),
+            "doctor_id": str(appt.doctor_id),
+            "doctor_name": doc.full_name if doc else "Doctor",
+            "specialization": doc.specialization if doc else "Specialist",
+            "clinic_address": doc.clinic_address if doc else None,
+            "appointment_type": appt.appointment_type,
+            "scheduled_time": appt.scheduled_time.isoformat() if appt.scheduled_time else None,
+            "status": appt.status,
+        }
+        for appt, doc in appt_rows
+    ]
 
-    # 5. Recent Family Notes
+    # 6. Upcoming Caregiver Bookings & Shifts
+    bk_stmt = (
+        select(Booking, CaregiverProfile, Service, User)
+        .outerjoin(CaregiverProfile, CaregiverProfile.id == Booking.caregiver_id)
+        .outerjoin(Service, Service.id == Booking.service_id)
+        .outerjoin(User, User.id == CaregiverProfile.user_id)
+        .where(
+            Booking.senior_id == resolved_id,
+            Booking.status.in_(["requested", "confirmed", "in_progress"]),
+        )
+        .order_by(Booking.start_datetime.asc())
+        .limit(5)
+    )
+    bk_rows = (await db.execute(bk_stmt)).all()
+    upcoming_bookings = [
+        {
+            "id": str(bk.id),
+            "caregiver_id": str(bk.caregiver_id),
+            "caregiver_name": cg.full_name if cg else "Caregiver",
+            "caregiver_phone": cg_user.phone_number if cg_user else None,
+            "service_title": svc.title if svc else "Caregiving Shift",
+            "booking_type": bk.booking_type,
+            "start_datetime": bk.start_datetime.isoformat() if bk.start_datetime else None,
+            "end_datetime": bk.end_datetime.isoformat() if bk.end_datetime else None,
+            "status": bk.status,
+        }
+        for bk, cg, svc, cg_user in bk_rows
+    ]
+
+    # 7. Shared Medical Documents (is_family_shared == True)
+    shared_docs = []
+    if has_health_consent:
+        doc_stmt = (
+            select(HealthDocumentRecord)
+            .where(HealthDocumentRecord.senior_id == resolved_id, HealthDocumentRecord.is_family_shared == True)
+            .order_by(desc(HealthDocumentRecord.document_date))
+            .limit(5)
+        )
+        shared_docs = (await db.execute(doc_stmt)).scalars().all()
+
+    # 8. Recent Activity Timeline
+    act_stmt = (
+        select(ActivityLog)
+        .where(ActivityLog.senior_id == resolved_id)
+        .order_by(desc(ActivityLog.created_at))
+        .limit(10)
+    )
+    act_rows = (await db.execute(act_stmt)).scalars().all()
+    recent_activities = [
+        {
+            "id": str(a.id),
+            "event_type": a.event_type,
+            "title": a.event_title,
+            "description": a.description,
+            "created_at": a.created_at.isoformat() if a.created_at else None,
+        }
+        for a in act_rows
+    ]
+
+    # 9. Recent Family Notes & Photos Counts
     notes_stmt = select(FamilyNote).where(FamilyNote.senior_id == resolved_id).order_by(desc(FamilyNote.is_pinned), desc(FamilyNote.created_at)).limit(10)
     notes = (await db.execute(notes_stmt)).scalars().all()
 
-    # 6. Recent Family Photos
     photos_stmt = select(FamilyPhoto).where(FamilyPhoto.senior_id == resolved_id).order_by(desc(FamilyPhoto.created_at)).limit(10)
     photos = (await db.execute(photos_stmt)).scalars().all()
 
     return {
         "status": "success",
+        "has_health_consent": has_health_consent,
         "senior": {
             "id": str(resolved_id),
             "name": profile.full_name if profile else "Senior",
+            "preferred_name": profile.preferred_name if profile else "",
+            "age": calculated_age,
+            "blood_group": profile.blood_group if profile and profile.blood_group else "--",
+            "phone_number": senior_user.phone_number if senior_user else None,
             "address": profile.address if profile else "Not specified",
             "city": profile.city if profile else ""
         },
@@ -331,12 +498,20 @@ async def get_family_senior_overview(
             "longitude": float(active_sos.longitude) if active_sos else None,
             "address": active_sos.approximate_address if active_sos else None,
         } if active_sos else None,
+        "latest_vitals": latest_vitals,
         "adherence_today": {
             "total_medicines": len(medicines),
             "taken_medicines": taken_count,
+            "missed_medicines": missed_count,
+            "pending_medicines": max(0, len(medicines) - taken_count - missed_count),
             "percentage": int((taken_count / len(medicines) * 100)) if medicines else 100
         },
         "medicines": med_list,
+        "next_appointment": upcoming_appointments[0] if upcoming_appointments else None,
+        "upcoming_appointments": upcoming_appointments,
+        "next_caregiver_shift": upcoming_bookings[0] if upcoming_bookings else None,
+        "upcoming_bookings": upcoming_bookings,
+        "recent_activities": recent_activities,
         "shared_documents_count": len(shared_docs),
         "notes_count": len(notes),
         "photos_count": len(photos)
@@ -363,28 +538,6 @@ async def get_family_photos(
 
     stmt = select(FamilyPhoto).where(FamilyPhoto.senior_id == resolved_id).order_by(desc(FamilyPhoto.created_at))
     photos = (await db.execute(stmt)).scalars().all()
-
-    if not photos:
-        seeds = [
-            ("Family Diwali Celebration 2025", "Everyone together at home lighting diyas", "https://images.unsplash.com/photo-1511632765486-a01980e01a18?w=800"),
-            ("Weekend Garden Picnic", "With grandkids Aarav & Ananya in the park", "https://images.unsplash.com/photo-1492684223066-81342ee5ff30?w=800")
-        ]
-        created = []
-        for t, c, url in seeds:
-            fp = FamilyPhoto(
-                senior_id=resolved_id,
-                uploaded_by_user_id=user_id,
-                title=t,
-                caption=c,
-                image_url=url,
-                taken_at=date.today()
-            )
-            db.add(fp)
-            created.append(fp)
-        await db.commit()
-        for p in created:
-            await db.refresh(p)
-        photos = created
 
     return {
         "status": "success",
@@ -423,7 +576,10 @@ async def upload_family_photo(
     title = payload.get("title", "Family Memory").strip()
     image_url = payload.get("image_url", "").strip()
     if not image_url:
-        image_url = "https://images.unsplash.com/photo-1511632765486-a01980e01a18?w=800"
+        raise HTTPException(
+            status_code=400,
+            detail="Please upload an image file via /photos/upload or supply a valid image reference.",
+        )
 
     photo = FamilyPhoto(
         senior_id=resolved_id,
@@ -545,12 +701,29 @@ async def upload_family_photo_file(
 async def get_family_photo_file(
     senior_id: str,
     photo_id: uuid.UUID,
-    current_user: dict = Depends(get_current_user_payload),
+    token: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Stream or retrieve binary family photo file with ReBAC verification.
+    Stream or retrieve binary family photo file with JWT + ReBAC verification.
+    Supports Authorization header or ?token= query parameter for authenticated image loading.
     """
+    from app.core.security import decode_access_token
+
+    raw_token = None
+    if authorization and authorization.startswith("Bearer "):
+        raw_token = authorization.split(" ")[1]
+    elif token:
+        raw_token = token
+
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="Authentication token required")
+
+    current_user = decode_access_token(raw_token)
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Invalid or expired access token")
+
     user_id = uuid.UUID(current_user["sub"])
     resolved_id = await _resolve_senior_id(senior_id, user_id, db)
     await check_senior_rebac_access(resolved_id, module="health_records", required_level="view_only", user=current_user, db=db)
@@ -567,10 +740,12 @@ async def get_family_photo_file(
         raise HTTPException(status_code=404, detail="Photo binary file not found on disk.")
 
     media_type = photo.file_mime_type or "image/jpeg"
+    safe_photo_title = re.sub(r"[^A-Za-z0-9._\-]+", "_", (photo.title or "memory")).strip("._") or "memory"
+    ext = ".png" if "png" in media_type else (".webp" if "webp" in media_type else ".jpg")
     return Response(
         content=data,
         media_type=media_type,
-        headers={"Content-Disposition": f'inline; filename="{photo.title}.jpg"'}
+        headers={"Content-Disposition": f'inline; filename="{safe_photo_title}{ext}"'}
     )
 
 
@@ -586,12 +761,15 @@ async def delete_family_photo(
     """
     user_id = uuid.UUID(current_user["sub"])
     resolved_id = await _resolve_senior_id(senior_id, user_id, db)
-    await check_senior_rebac_access(resolved_id, module="health_records", required_level="full_management", user=current_user, db=db)
+    await check_senior_rebac_access(resolved_id, module="health_records", required_level="view_only", user=current_user, db=db)
 
     stmt = select(FamilyPhoto).where(FamilyPhoto.id == photo_id, FamilyPhoto.senior_id == resolved_id)
     photo = (await db.execute(stmt)).scalars().first()
     if not photo:
         raise HTTPException(status_code=404, detail="Photo not found.")
+
+    if photo.uploaded_by_user_id != user_id:
+        await check_senior_rebac_access(resolved_id, module="health_records", required_level="full_management", user=current_user, db=db)
 
     if photo.file_path:
         storage_service.delete_file(photo.file_path)
@@ -622,29 +800,6 @@ async def get_family_notes(
     stmt = select(FamilyNote).where(FamilyNote.senior_id == resolved_id).order_by(desc(FamilyNote.is_pinned), desc(FamilyNote.created_at))
     notes = (await db.execute(stmt)).scalars().all()
 
-    if not notes:
-        seeds = [
-            ("Priya", "Daughter", "Good morning Dad! Please take your Amlodipine after breakfast. I'll call at 4 PM.", "#FEF3C7", True),
-            ("Rajesh", "Son", "Dadaji, Dr. Verma confirmed your routine checkup this Saturday at 11 AM. We will pick you up!", "#E0F2FE", False)
-        ]
-        created = []
-        for name, role, content, color, pin in seeds:
-            fn = FamilyNote(
-                senior_id=resolved_id,
-                author_user_id=user_id,
-                author_name=name,
-                author_role=role,
-                content=content,
-                color_code=color,
-                is_pinned=pin
-            )
-            db.add(fn)
-            created.append(fn)
-        await db.commit()
-        for n in created:
-            await db.refresh(n)
-        notes = created
-
     return {
         "status": "success",
         "notes": [
@@ -670,41 +825,147 @@ async def add_family_note(
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Post a sticky care note or loving message on senior's bulletin board.
+    Post a sticky care note or planned family visit on senior's board.
+    When notify_family=True or event_type='family_visit_planned', validates
+    optional visit date/time and creates notifications for the senior & family circle.
     """
     user_id = uuid.UUID(current_user["sub"])
     resolved_id = await _resolve_senior_id(senior_id, user_id, db)
     await check_senior_rebac_access(resolved_id, module="health_records", required_level="view_only", user=current_user, db=db)
 
-    content = payload.get("content", "").strip()
+    content = str(payload.get("content", "")).strip()
     if not content:
         raise HTTPException(status_code=400, detail="Note content cannot be empty.")
+
+    event_type = str(payload.get("event_type") or "note_added").strip() or "note_added"
+    notify_family = bool(payload.get("notify_family", False)) or event_type == "family_visit_planned"
+    visit_date_raw = payload.get("visit_date")
+    start_time_raw = payload.get("start_time")
+    end_time_raw = payload.get("end_time")
+
+    parsed_visit_date: Optional[date] = None
+    parsed_start_time: Optional[time] = None
+    parsed_end_time: Optional[time] = None
+
+    if visit_date_raw is not None and str(visit_date_raw).strip():
+        try:
+            parsed_visit_date = date.fromisoformat(str(visit_date_raw).strip())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid visit_date format. Use YYYY-MM-DD.")
+        if parsed_visit_date < date.today():
+            raise HTTPException(status_code=400, detail="Visit date cannot be in the past.")
+
+    if start_time_raw is not None and str(start_time_raw).strip():
+        try:
+            parsed_start_time = time.fromisoformat(str(start_time_raw).strip())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid start_time format. Use HH:MM.")
+
+    if end_time_raw is not None and str(end_time_raw).strip():
+        try:
+            parsed_end_time = time.fromisoformat(str(end_time_raw).strip())
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid end_time format. Use HH:MM.")
+
+    if parsed_start_time and parsed_end_time and parsed_end_time <= parsed_start_time:
+        raise HTTPException(status_code=400, detail="Visit end time must be after start time.")
+
+    is_pinned = bool(payload.get("is_pinned", False))
+    if event_type == "family_visit_planned":
+        is_pinned = True
+
+    author_name = str(payload.get("author_name") or "Family Member").strip() or "Family Member"
+    author_role = str(payload.get("author_role") or "Family").strip() or "Family"
+    color_code = str(payload.get("color_code") or "#FEF3C7").strip() or "#FEF3C7"
 
     note = FamilyNote(
         senior_id=resolved_id,
         author_user_id=user_id,
-        author_name=payload.get("author_name", "Family Member"),
-        author_role=payload.get("author_role", "Family"),
+        author_name=author_name,
+        author_role=author_role,
         content=content,
-        color_code=payload.get("color_code", "#FEF3C7"),
-        is_pinned=payload.get("is_pinned", False)
+        color_code=color_code,
+        is_pinned=is_pinned,
     )
     db.add(note)
+    await db.flush()
+
+    activity_title = (
+        f"Family Visit Planned by {author_name}"
+        if event_type == "family_visit_planned"
+        else f"Care note from {author_name}"
+    )
     await activity_service.log_activity(
         db=db,
         senior_id=resolved_id,
-        event_type="note_added",
-        event_title=f"Care note from {note.author_name}",
-        description=note.content[:100] + ("..." if len(note.content) > 100 else ""),
+        event_type=event_type if event_type in ("note_added", "family_visit_planned") else "note_added",
+        event_title=activity_title,
+        description=content[:180] + ("..." if len(content) > 180 else ""),
         actor_user_id=user_id,
-        metadata={"note_id": str(note.id), "author_name": note.author_name}
+        metadata={
+            "note_id": str(note.id),
+            "author_name": author_name,
+            **({"visit_date": parsed_visit_date.isoformat()} if parsed_visit_date else {}),
+            **({"start_time": parsed_start_time.strftime("%H:%M")} if parsed_start_time else {}),
+            **({"end_time": parsed_end_time.strftime("%H:%M")} if parsed_end_time else {}),
+        },
     )
+
+    notifications_created = 0
+    if notify_family:
+        recipient_ids = set()
+        sp_uid = (
+            await db.execute(select(SeniorProfile.user_id).where(SeniorProfile.id == resolved_id))
+        ).scalar()
+        if sp_uid and sp_uid != user_id:
+            recipient_ids.add(sp_uid)
+
+        fam_uids = (
+            await db.execute(
+                select(FamilyRelationship.family_user_id).where(
+                    FamilyRelationship.senior_id == resolved_id,
+                    FamilyRelationship.status == "active",
+                )
+            )
+        ).scalars().all()
+        for f_uid in fam_uids:
+            if f_uid and f_uid != user_id:
+                recipient_ids.add(f_uid)
+
+        notif_title = f"Family Visit Planned by {author_name}"
+        notif_body = content[:240]
+        for rec_uid in recipient_ids:
+            db.add(
+                Notification(
+                    user_id=rec_uid,
+                    title=notif_title,
+                    body=notif_body,
+                    category="family_visit",
+                    deep_link_screen="family",
+                    reference_entity_id=note.id,
+                )
+            )
+            notifications_created += 1
+
     await db.commit()
     await db.refresh(note)
 
+    if notify_family:
+        try:
+            await fcm_service.send_to_senior_and_family(
+                db=db,
+                senior_id=resolved_id,
+                title=f"Family Visit Planned by {author_name}",
+                body=content[:200],
+                data={"type": "family_visit_planned", "note_id": str(note.id)},
+            )
+        except Exception:
+            pass
+
     return {
         "status": "success",
-        "message": "Care note posted to senior board.",
+        "message": "Family visit planned and circle notified." if notify_family else "Care note posted to senior board.",
+        "notifications_created": notifications_created,
         "note": {
             "id": str(note.id),
             "author_name": note.author_name,
@@ -729,12 +990,15 @@ async def delete_family_note(
     """
     user_id = uuid.UUID(current_user["sub"])
     resolved_id = await _resolve_senior_id(senior_id, user_id, db)
-    await check_senior_rebac_access(resolved_id, module="health_records", required_level="full_management", user=current_user, db=db)
+    await check_senior_rebac_access(resolved_id, module="health_records", required_level="view_only", user=current_user, db=db)
 
     stmt = select(FamilyNote).where(FamilyNote.id == note_id, FamilyNote.senior_id == resolved_id)
     note = (await db.execute(stmt)).scalars().first()
     if not note:
         raise HTTPException(status_code=404, detail="Note not found.")
+
+    if note.author_user_id != user_id:
+        await check_senior_rebac_access(resolved_id, module="health_records", required_level="full_management", user=current_user, db=db)
     await db.delete(note)
     await db.commit()
     return {"status": "success", "message": "Note deleted."}
@@ -818,8 +1082,35 @@ async def pair_with_senior_code(
             status="active"
         )
         db.add(rel)
+        await db.flush()
+        for mod, level in (
+            ("health_records", "full_management"),
+            ("medicines", "full_management"),
+            ("live_location", "full_management"),
+            ("caregiver_bookings", "full_management"),
+        ):
+            db.add(AccessPermission(relationship_id=rel.id, permission_module=mod, access_level=level))
         inv.status = "accepted"
         await db.commit()
+    else:
+        changed = False
+        if rel.status != "active":
+            rel.status = "active"
+            changed = True
+        existing_perms = (
+            await db.execute(select(AccessPermission).where(AccessPermission.relationship_id == rel.id))
+        ).scalars().all()
+        by_mod = {p.permission_module: p for p in existing_perms}
+        for mod in ("health_records", "medicines", "live_location", "caregiver_bookings"):
+            perm = by_mod.get(mod)
+            if not perm:
+                db.add(AccessPermission(relationship_id=rel.id, permission_module=mod, access_level="full_management"))
+                changed = True
+            elif perm.access_level == "view_only":
+                perm.access_level = "full_management"
+                changed = True
+        if changed:
+            await db.commit()
 
     return {
         "status": "success",

@@ -2,18 +2,26 @@ import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../core/utils/auth_navigation_helper.dart';
+import '../../core/utils/document_picker_helper.dart';
+import '../../core/utils/external_action_helper.dart';
 import '../../core/utils/file_viewer_helper.dart';
+import '../../core/utils/voice_navigation_helper.dart';
 import '../../core/widgets/circular_sos_button.dart';
 import '../../core/widgets/custom_button.dart';
 import '../../data/models/family_member_model.dart';
 import '../../data/models/health_record_model.dart';
 import '../../data/models/user_model.dart';
-import '../../data/repositories/app_mock_data.dart';
+import '../../data/services/api_service.dart';
+import '../../data/services/auth_api_service.dart';
 import '../../data/services/health_api_service.dart';
+import '../notifications/notifications_activity_screen.dart';
 import 'senior_health_detail_screen.dart';
+import '../senior/walking_history_screen.dart';
 
 class FamilyDashboardScreen extends StatefulWidget {
-  const FamilyDashboardScreen({super.key});
+  final HealthApiService? apiService;
+
+  const FamilyDashboardScreen({super.key, this.apiService});
 
   @override
   State<FamilyDashboardScreen> createState() => _FamilyDashboardScreenState();
@@ -23,40 +31,167 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
   late List<SeniorProfileModel> _seniorProfiles;
   int _activeSeniorIndex = 0;
   bool _hasConsent = true;
-  final HealthApiService _apiService = HealthApiService();
+  late final HealthApiService _apiService = widget.apiService ?? HealthApiService();
 
   List<HealthDocumentModel> _sharedDocuments = [];
   bool _isLoadingSharedDocs = false;
+  bool _isLoadingOverview = false;
+  String? _overviewError;
 
   Map<String, dynamic>? _familyOverview;
   List<Map<String, dynamic>> _familyPhotos = [];
   List<Map<String, dynamic>> _familyNotes = [];
-  bool _isLoadingAll = false;
+
+  String _formatIsoLocal(String? rawIso) {
+    if (rawIso == null || rawIso.isEmpty) return '';
+    final dt = DateTime.tryParse(rawIso)?.toLocal();
+    if (dt == null) return rawIso;
+    final d = dt.day.toString().padLeft(2, '0');
+    final m = dt.month.toString().padLeft(2, '0');
+    final h = dt.hour.toString().padLeft(2, '0');
+    final min = dt.minute.toString().padLeft(2, '0');
+    return '$d/$m/${dt.year} $h:$min';
+  }
+
+  void _applyOverviewToActiveSenior(Map<String, dynamic> data, String targetId) {
+    final idx = _seniorProfiles.indexWhere((s) => s.id == targetId);
+    final updateIdx = idx >= 0 ? idx : _activeSeniorIndex;
+    if (updateIdx < 0 || updateIdx >= _seniorProfiles.length) return;
+
+    final current = _seniorProfiles[updateIdx];
+    final consent = data['has_health_consent'] != false;
+    final seniorInfo = data['senior'] as Map<String, dynamic>?;
+    final vitals = data['latest_vitals'] as Map<String, dynamic>?;
+    final adherence = data['adherence_today'] as Map<String, dynamic>?;
+    final nextAppt = data['next_appointment'] as Map<String, dynamic>?;
+    final nextShift = data['next_caregiver_shift'] as Map<String, dynamic>?;
+    final rawActivities = data['recent_activities'] as List? ?? const [];
+
+    final sys = vitals?['vital_bp_systolic'];
+    final dia = vitals?['vital_bp_diastolic'];
+    final glu = vitals?['vital_blood_glucose'];
+    final hr = vitals?['vital_heart_rate'];
+    final spo2 = vitals?['vital_oxygen_saturation'];
+    final temp = vitals?['vital_temperature'];
+
+    final bpText = (sys != null && dia != null) ? '$sys/$dia mmHg' : 'Not recorded';
+    final sugarText = glu != null ? '$glu mg/dL' : 'Not recorded';
+    final hrText = hr != null ? '$hr bpm' : 'Not recorded';
+    final spo2Text = spo2 != null ? '$spo2%' : 'Not recorded';
+    final tempText = temp != null ? '$temp °F' : 'Not recorded';
+    final recordedAt = _formatIsoLocal(vitals?['recorded_at']?.toString());
+
+    final nextApptText = nextAppt != null
+        ? 'Dr. ${nextAppt['doctor_name'] ?? 'Doctor'} (${nextAppt['specialization'] ?? 'Clinic'}) • ${_formatIsoLocal(nextAppt['scheduled_time']?.toString())}'
+        : 'No upcoming appointments';
+
+    final nextShiftText = nextShift != null
+        ? '${nextShift['service_title'] ?? 'Care Shift'} • ${_formatIsoLocal(nextShift['start_datetime']?.toString())} (${(nextShift['status'] ?? 'confirmed').toString().toUpperCase()})'
+        : 'No upcoming caregiver shift';
+
+    final activities = rawActivities.whereType<Map<String, dynamic>>().map((a) {
+      final t = a['title']?.toString() ?? 'Activity';
+      final desc = a['description']?.toString() ?? '';
+      final when = _formatIsoLocal(a['created_at']?.toString());
+      final summary = desc.isNotEmpty ? '$t — $desc' : t;
+      return when.isNotEmpty ? '$summary ($when)' : summary;
+    }).toList();
+
+    final wellbeing = !consent
+        ? 'Health sharing disabled by senior privacy preference'
+        : (vitals?['notes']?.toString().isNotEmpty == true
+            ? vitals!['notes'].toString()
+            : (vitals?['title']?.toString().isNotEmpty == true
+                ? '${vitals!['title']}${recordedAt.isNotEmpty ? ' • $recordedAt' : ''}'
+                : 'No vitals recorded yet'));
+
+    _hasConsent = consent;
+    _seniorProfiles[updateIdx] = current.copyWith(
+      name: seniorInfo?['name']?.toString().isNotEmpty == true ? seniorInfo!['name'].toString() : current.name,
+      honorific: seniorInfo?['preferred_name']?.toString() ?? current.honorific,
+      age: (seniorInfo?['age'] as num?)?.toInt() ?? current.age,
+      bloodGroup: seniorInfo?['blood_group']?.toString() ?? current.bloodGroup,
+      phoneNumber: seniorInfo?['phone_number']?.toString() ?? current.phoneNumber,
+      currentMood: consent ? 'Live PostgreSQL Sync' : 'Privacy Restricted',
+      dailyWellbeingStatus: wellbeing,
+      bloodPressure: bpText,
+      bloodSugar: sugarText,
+      heartRate: hrText,
+      oxygenLevel: spo2Text,
+      temperature: tempText,
+      vitalsRecordedAt: recordedAt,
+      medicinesTakenToday: (adherence?['taken_medicines'] as num?)?.toInt() ?? 0,
+      totalMedicinesToday: (adherence?['total_medicines'] as num?)?.toInt() ?? 0,
+      missedMedicinesToday: (adherence?['missed_medicines'] as num?)?.toInt() ?? 0,
+      nextAppointment: nextApptText,
+      nextCaregiverShift: nextShiftText,
+      assignedCaregiverName: nextShift?['caregiver_name']?.toString() ?? 'Not assigned',
+      assignedCaregiverPhone: nextShift?['caregiver_phone']?.toString() ?? '--',
+      recentActivities: activities,
+      hasSharedHealthConsent: consent,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
-    _seniorProfiles = List.from(AppMockData.seniorProfiles);
+    _seniorProfiles = [SeniorProfileModel.empty()];
     _loadAllData();
   }
 
-  Future<void> _loadAllData() async {
-    setState(() => _isLoadingAll = true);
-    await Future.wait([
-      _loadSharedDocuments(),
-      _loadFamilyOverview(),
-      _loadFamilyPhotos(),
-      _loadFamilyNotes(),
-    ]);
-    if (mounted) {
-      setState(() => _isLoadingAll = false);
-    }
+  String get _activeSeniorId {
+    if (_seniorProfiles.isEmpty) return 'me';
+    final id = _seniorProfiles[_activeSeniorIndex].id;
+    return id.isNotEmpty ? id : 'me';
   }
 
-  Future<void> _loadSharedDocuments() async {
+  Future<void> _loadAllData() async {
+    await _loadLinkedSeniors();
+    await _reloadActiveSeniorData();
+  }
+
+  Future<void> _reloadActiveSeniorData() async {
+    final targetId = _activeSeniorId;
+    await Future.wait([
+      _loadSharedDocuments(seniorId: targetId),
+      _loadFamilyOverview(seniorId: targetId),
+      _loadFamilyPhotos(seniorId: targetId),
+      _loadFamilyNotes(seniorId: targetId),
+    ]);
+  }
+
+  Future<void> _loadLinkedSeniors() async {
+    if (!AuthApiService().isAuthenticated) return;
+    try {
+      final res = await ApiService().getFamilyLinks();
+      final raw = res['links'] ?? res['relationships'] ?? res['data'] ?? [];
+      if (raw is List && raw.isNotEmpty && mounted) {
+        final mapped = raw.whereType<Map<String, dynamic>>().map((r) {
+          final sName = r['seniorName']?.toString() ??
+              r['senior_name']?.toString() ??
+              r['full_name']?.toString() ??
+              'Linked Senior';
+          final sId = r['seniorId']?.toString() ?? r['senior_id']?.toString() ?? r['id']?.toString() ?? '';
+          final sPhone = r['seniorPhone']?.toString() ?? r['senior_phone']?.toString() ?? '';
+          return SeniorProfileModel.empty(id: sId, name: sName, phoneNumber: sPhone);
+        }).toList();
+        if (mapped.isNotEmpty) {
+          setState(() {
+            _seniorProfiles = mapped;
+            if (_activeSeniorIndex >= mapped.length) {
+              _activeSeniorIndex = 0;
+            }
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadSharedDocuments({String? seniorId}) async {
+    final targetId = seniorId ?? _activeSeniorId;
     setState(() => _isLoadingSharedDocs = true);
     try {
-      final docs = await _apiService.fetchDocuments(familyView: true);
+      final docs = await _apiService.fetchDocuments(familyView: true, seniorId: targetId);
       if (mounted) {
         setState(() {
           _sharedDocuments = docs;
@@ -68,20 +203,37 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
     }
   }
 
-  Future<void> _loadFamilyOverview() async {
+  Future<void> _loadFamilyOverview({String? seniorId}) async {
+    final targetId = seniorId ?? _activeSeniorId;
+    if (mounted) {
+      setState(() {
+        _isLoadingOverview = true;
+        _overviewError = null;
+      });
+    }
     try {
-      final data = await _apiService.fetchFamilyOverview();
+      final data = await _apiService.fetchFamilyOverview(seniorId: targetId);
       if (mounted) {
         setState(() {
           _familyOverview = data;
+          _applyOverviewToActiveSenior(data, targetId);
+          _isLoadingOverview = false;
         });
       }
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _overviewError = e.toString().replaceFirst('Exception: ', '');
+          _isLoadingOverview = false;
+        });
+      }
+    }
   }
 
-  Future<void> _loadFamilyPhotos() async {
+  Future<void> _loadFamilyPhotos({String? seniorId}) async {
+    final targetId = seniorId ?? _activeSeniorId;
     try {
-      final photos = await _apiService.fetchFamilyPhotos();
+      final photos = await _apiService.fetchFamilyPhotos(seniorId: targetId);
       if (mounted) {
         setState(() {
           _familyPhotos = photos;
@@ -90,9 +242,10 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
     } catch (_) {}
   }
 
-  Future<void> _loadFamilyNotes() async {
+  Future<void> _loadFamilyNotes({String? seniorId}) async {
+    final targetId = seniorId ?? _activeSeniorId;
     try {
-      final notes = await _apiService.fetchFamilyNotes();
+      final notes = await _apiService.fetchFamilyNotes(seniorId: targetId);
       if (mounted) {
         setState(() {
           _familyNotes = notes;
@@ -205,14 +358,8 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
   void _showAddPhotoModal() {
     final titleController = TextEditingController(text: 'Family Memory');
     final captionController = TextEditingController();
-    String selectedUrl = 'https://images.unsplash.com/photo-1511632765486-a01980e01a18?w=800';
-
-    final presetPhotos = [
-      {'title': 'Diwali Celebration', 'url': 'https://images.unsplash.com/photo-1511632765486-a01980e01a18?w=800'},
-      {'title': 'Garden Picnic', 'url': 'https://images.unsplash.com/photo-1492684223066-81342ee5ff30?w=800'},
-      {'title': 'Grandkids Smiling', 'url': 'https://images.unsplash.com/photo-1485546246426-74dc88dec4d9?w=800'},
-      {'title': 'Morning Walk', 'url': 'https://images.unsplash.com/photo-1476703993599-0035a21b17a9?w=800'},
-    ];
+    PickedDocument? selectedImage;
+    bool isUploading = false;
 
     showModalBottomSheet(
       context: context,
@@ -236,7 +383,7 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
               ),
               const SizedBox(height: 6),
               const Text(
-                'Share warm family moments to brighten your elder\'s day:',
+                'Upload a real family photo (JPEG, PNG) to share safely with your senior:',
                 style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
               ),
               const SizedBox(height: 14),
@@ -251,61 +398,62 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                 maxLines: 2,
               ),
               const SizedBox(height: 14),
-              const Text('Select Photo Preset:', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 70,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: presetPhotos.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 10),
-                  itemBuilder: (ctx, i) {
-                    final p = presetPhotos[i];
-                    final isSel = selectedUrl == p['url'];
-                    return InkWell(
-                      onTap: () {
-                        setBottomState(() {
-                          selectedUrl = p['url']!;
-                          titleController.text = p['title']!;
-                        });
+              OutlinedButton.icon(
+                onPressed: isUploading
+                    ? null
+                    : () async {
+                        final picked = await pickMedicalDocument();
+                        if (picked == null) return;
+                        final lower = picked.name.toLowerCase();
+                        if (!lower.endsWith('.jpg') &&
+                            !lower.endsWith('.jpeg') &&
+                            !lower.endsWith('.png') &&
+                            !lower.endsWith('.webp')) {
+                          if (bottomCtx.mounted) {
+                            ScaffoldMessenger.of(bottomCtx).showSnackBar(
+                              const SnackBar(
+                                content: Text('Please choose a JPEG, PNG, or WebP image file.'),
+                                backgroundColor: AppColors.coralRed,
+                              ),
+                            );
+                          }
+                          return;
+                        }
+                        setBottomState(() => selectedImage = picked);
                       },
-                      borderRadius: BorderRadius.circular(12),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: isSel ? AppColors.primaryBlue : Colors.grey.shade100,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: isSel ? AppColors.primaryBlue : Colors.grey.shade300),
-                        ),
-                        child: Center(
-                          child: Text(
-                            p['title']!,
-                            style: TextStyle(
-                              color: isSel ? Colors.white : AppColors.navy,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+                icon: const Icon(Icons.upload_file_rounded),
+                label: Text(
+                  selectedImage != null
+                      ? 'Selected: ${selectedImage!.name}'
+                      : 'Choose Image File from Device',
                 ),
               ),
               const SizedBox(height: 18),
               CustomButton(
-                label: 'Share Photo to Senior\'s Screen',
+                label: 'Upload Photo to Senior\'s Album',
+                isLoading: isUploading,
                 onPressed: () async {
                   final t = titleController.text.trim();
-                  if (t.isEmpty) return;
+                  if (t.isEmpty || selectedImage == null) {
+                    ScaffoldMessenger.of(bottomCtx).showSnackBar(
+                      const SnackBar(
+                        content: Text('Please enter a title and choose an image file first.'),
+                        backgroundColor: AppColors.coralRed,
+                      ),
+                    );
+                    return;
+                  }
 
-                  Navigator.pop(ctx);
+                  setBottomState(() => isUploading = true);
                   try {
-                    await _apiService.uploadFamilyPhoto(
+                    await _apiService.uploadFamilyPhotoFile(
+                      seniorId: _activeSeniorId,
+                      fileBytes: selectedImage!.bytes,
+                      filename: selectedImage!.name,
                       title: t,
-                      imageUrl: selectedUrl,
                       caption: captionController.text.trim(),
                     );
+                    if (ctx.mounted) Navigator.pop(ctx);
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
@@ -313,12 +461,16 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                           backgroundColor: AppColors.mintGreen,
                         ),
                       );
-                      _loadFamilyPhotos();
+                      _loadFamilyPhotos(seniorId: _activeSeniorId);
                     }
                   } catch (e) {
+                    setBottomState(() => isUploading = false);
                     if (mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Failed to upload: $e'), backgroundColor: AppColors.coralRed),
+                        SnackBar(
+                          content: Text('Failed to upload: ${e.toString().replaceFirst('Exception: ', '')}'),
+                          backgroundColor: AppColors.coralRed,
+                        ),
                       );
                     }
                   }
@@ -333,7 +485,10 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
 
   void _showAddNoteModal() {
     final noteController = TextEditingController();
-    final authorController = TextEditingController(text: 'Rajesh (Son)');
+    final defaultAuthor = AuthApiService().currentUser?.fullName.isNotEmpty == true
+        ? AuthApiService().currentUser!.fullName
+        : 'Family Member';
+    final authorController = TextEditingController(text: defaultAuthor);
     String selectedColor = '#FEF3C7';
     bool isPinned = false;
 
@@ -428,6 +583,7 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                   Navigator.pop(ctx);
                   try {
                     await _apiService.addFamilyNote(
+                      seniorId: _activeSeniorId,
                       content: content,
                       authorName: authorController.text.trim().isEmpty ? 'Family' : authorController.text.trim(),
                       colorCode: selectedColor,
@@ -440,7 +596,7 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                           backgroundColor: AppColors.mintGreen,
                         ),
                       );
-                      _loadFamilyNotes();
+                      _loadFamilyNotes(seniorId: _activeSeniorId);
                     }
                   } catch (e) {
                     if (mounted) {
@@ -458,55 +614,343 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
     );
   }
 
+  static String _formatVisitDateLabel(DateTime d) {
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${weekdays[d.weekday - 1]}, ${d.day.toString().padLeft(2, '0')} ${months[d.month - 1]} ${d.year}';
+  }
+
+  static String _formatIsoDate(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  static String _format24hTime(TimeOfDay t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  static String _format12hTime(TimeOfDay t) {
+    final hour12 = t.hourOfPeriod == 0 ? 12 : t.hourOfPeriod;
+    final period = t.period == DayPeriod.am ? 'AM' : 'PM';
+    return '${hour12.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')} $period';
+  }
+
   void _showScheduleVisitModal() {
-    final noteController = TextEditingController(text: 'Bringing Dadaji\'s favorite Gujarati snacks');
+    final now = DateTime.now();
+    DateTime selectedDate = DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
+    TimeOfDay startTime = const TimeOfDay(hour: 16, minute: 0);
+    TimeOfDay endTime = const TimeOfDay(hour: 18, minute: 0);
+    bool notifyFamilyCircle = true;
+    bool isSaving = false;
+    String? validationError;
+    final noteController = TextEditingController();
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(20, 20, 20, MediaQuery.of(ctx).viewInsets.bottom + 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.event_note_rounded, color: AppColors.primaryBlue),
-                const SizedBox(width: 10),
-                Text(
-                  'Plan Family Visit for ${_seniorProfiles[_activeSeniorIndex].name}',
-                  style: AppTextStyles.titleMedium,
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            const Text('Select Date & Time: This Sunday, 04:00 PM - 06:30 PM', style: TextStyle(fontWeight: FontWeight.w600)),
-            const SizedBox(height: 10),
-            TextField(
-              controller: noteController,
-              decoration: const InputDecoration(
-                labelText: 'Visit Notes / Items to Bring',
-              ),
-              maxLines: 2,
-            ),
-            const SizedBox(height: 18),
-            CustomButton(
-              label: 'Save & Notify Family',
-              onPressed: () {
-                Navigator.pop(ctx);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Visit planned and shared across family devices!'),
-                    backgroundColor: AppColors.mintGreen,
+      builder: (ctx) => StatefulBuilder(
+        builder: (modalCtx, setModalState) {
+          final seniorName = _seniorProfiles[_activeSeniorIndex].name;
+          return Padding(
+            padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(modalCtx).viewInsets.bottom + 24),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.event_note_rounded, color: AppColors.primaryBlue),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Plan Family Visit for $seniorName',
+                          style: AppTextStyles.titleMedium,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.pop(modalCtx),
+                        icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary),
+                      ),
+                    ],
                   ),
-                );
-              },
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Select Date & Time',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.navy),
+                  ),
+                  const SizedBox(height: 8),
+                  InkWell(
+                    key: const Key('visit_date_picker_btn'),
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () async {
+                      final today = DateTime.now();
+                      final first = DateTime(today.year, today.month, today.day);
+                      final picked = await showDatePicker(
+                        context: modalCtx,
+                        initialDate: selectedDate.isBefore(first) ? first : selectedDate,
+                        firstDate: first,
+                        lastDate: first.add(const Duration(days: 365)),
+                      );
+                      if (picked != null) {
+                        setModalState(() {
+                          selectedDate = picked;
+                          validationError = null;
+                        });
+                      }
+                    },
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: AppColors.background,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.primaryBlue.withAlpha(80)),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.calendar_today_rounded, size: 18, color: AppColors.primaryBlue),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              _formatVisitDateLabel(selectedDate),
+                              style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: AppColors.navy),
+                            ),
+                          ),
+                          const Text(
+                            'Change',
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.primaryBlue),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: InkWell(
+                          key: const Key('visit_start_time_btn'),
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () async {
+                            final picked = await showTimePicker(
+                              context: modalCtx,
+                              initialTime: startTime,
+                            );
+                            if (picked != null) {
+                              setModalState(() {
+                                startTime = picked;
+                                validationError = null;
+                              });
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                            decoration: BoxDecoration(
+                              color: AppColors.background,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: AppColors.cardBorder),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.schedule_rounded, size: 18, color: AppColors.primaryBlue),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text('From', style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+                                      Text(
+                                        _format12hTime(startTime),
+                                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.navy),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: InkWell(
+                          key: const Key('visit_end_time_btn'),
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () async {
+                            final picked = await showTimePicker(
+                              context: modalCtx,
+                              initialTime: endTime,
+                            );
+                            if (picked != null) {
+                              setModalState(() {
+                                endTime = picked;
+                                validationError = null;
+                              });
+                            }
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                            decoration: BoxDecoration(
+                              color: AppColors.background,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: AppColors.cardBorder),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.schedule_outlined, size: 18, color: AppColors.warmAmber),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Text('To', style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+                                      Text(
+                                        _format12hTime(endTime),
+                                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.navy),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (validationError != null) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: AppColors.coralRed.withAlpha(20),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.coralRed.withAlpha(90)),
+                      ),
+                      child: Text(
+                        validationError!,
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.coralRed),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('visit_notes_field'),
+                    controller: noteController,
+                    decoration: const InputDecoration(
+                      labelText: 'Visit Notes / Items to Bring (Optional)',
+                      hintText: 'e.g., Bringing medicines, fruits, or taking for an evening walk',
+                    ),
+                    maxLines: 2,
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    value: notifyFamilyCircle,
+                    activeTrackColor: AppColors.mintGreen,
+                    onChanged: isSaving
+                        ? null
+                        : (val) => setModalState(() => notifyFamilyCircle = val),
+                    title: const Text(
+                      'Notify senior & family circle',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.navy),
+                    ),
+                    subtitle: const Text(
+                      'Sends an alert and pins this schedule on the board',
+                      style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  CustomButton(
+                    label: isSaving ? 'Saving Visit...' : 'Save & Notify Family',
+                    isLoading: isSaving,
+                    onPressed: isSaving
+                        ? () {}
+                        : () async {
+                            final startMinutes = startTime.hour * 60 + startTime.minute;
+                            final endMinutes = endTime.hour * 60 + endTime.minute;
+                            if (endMinutes <= startMinutes) {
+                              setModalState(() {
+                                validationError = 'End time must be after start time.';
+                              });
+                              return;
+                            }
+                            final nowLocal = DateTime.now();
+                            final startDateTime = DateTime(
+                              selectedDate.year,
+                              selectedDate.month,
+                              selectedDate.day,
+                              startTime.hour,
+                              startTime.minute,
+                            );
+                            if (startDateTime.isBefore(nowLocal.subtract(const Duration(minutes: 1)))) {
+                              setModalState(() {
+                                validationError = 'Selected date and start time cannot be in the past.';
+                              });
+                              return;
+                            }
+
+                            setModalState(() {
+                              isSaving = true;
+                              validationError = null;
+                            });
+
+                            final dateLabel = _formatVisitDateLabel(selectedDate);
+                            final startLabel = _format12hTime(startTime);
+                            final endLabel = _format12hTime(endTime);
+                            final planNote = noteController.text.trim();
+                            final msgText = planNote.isNotEmpty
+                                ? 'Family Visit: $dateLabel • $startLabel - $endLabel\nNotes: $planNote'
+                                : 'Family Visit: $dateLabel • $startLabel - $endLabel';
+                            final authorName = AuthApiService().currentUser?.fullName.isNotEmpty == true
+                                ? AuthApiService().currentUser!.fullName
+                                : 'Family Member';
+
+                            try {
+                              await _apiService.addFamilyNote(
+                                seniorId: _activeSeniorId,
+                                content: msgText,
+                                authorName: authorName,
+                                colorCode: '#FFF7ED',
+                                isPinned: true,
+                                notifyFamily: notifyFamilyCircle,
+                                eventType: 'family_visit_planned',
+                                visitDate: _formatIsoDate(selectedDate),
+                                startTime: _format24hTime(startTime),
+                                endTime: _format24hTime(endTime),
+                              );
+                              if (modalCtx.mounted) Navigator.pop(modalCtx);
+                              await _loadFamilyNotes(seniorId: _activeSeniorId);
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      notifyFamilyCircle
+                                          ? 'Visit scheduled for $dateLabel ($startLabel - $endLabel) and family notified!'
+                                          : 'Visit scheduled for $dateLabel ($startLabel - $endLabel)!',
+                                    ),
+                                    backgroundColor: AppColors.mintGreen,
+                                  ),
+                                );
+                              }
+                            } catch (e) {
+                              if (modalCtx.mounted) {
+                                setModalState(() {
+                                  isSaving = false;
+                                  validationError = e.toString().replaceFirst('Exception: ', '');
+                                });
+                              }
+                            }
+                          },
+                  ),
+                ],
+              ),
             ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -523,17 +967,34 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
     final double adherenceFraction = totalMeds > 0 ? (takenMeds / totalMeds).clamp(0.0, 1.0) : 1.0;
     final List liveMeds = _familyOverview?['medicines'] as List? ?? [];
 
+    final guardName = AuthApiService().currentUser?.fullName.isNotEmpty == true
+        ? AuthApiService().currentUser!.fullName
+        : 'Family Guardian';
+
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: const Column(
+        title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Family Guardian Portal', style: AppTextStyles.titleLarge),
-            Text('Rajesh Sharma (Son) • Monitoring 2 Seniors', style: TextStyle(fontSize: 12, color: AppColors.familyRole, fontWeight: FontWeight.w700)),
+            const Text('Family Guardian Portal', style: AppTextStyles.titleLarge),
+            Text(
+              '$guardName • ${_seniorProfiles.where((s) => s.id.isNotEmpty).length} Linked Senior(s)',
+              style: const TextStyle(fontSize: 12, color: AppColors.familyRole, fontWeight: FontWeight.w700),
+            ),
           ],
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.notifications_none_rounded, color: AppColors.primaryBlue),
+            tooltip: 'Notifications & Activity',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const NotificationsActivityScreen()),
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.qr_code_rounded, color: AppColors.primaryBlue),
             tooltip: 'Link with Senior Code',
@@ -566,14 +1027,18 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text(
-                          'Select Senior Citizen Profile:',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.navy,
+                        const Expanded(
+                          child: Text(
+                            'Select Senior Citizen Profile:',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.navy,
+                            ),
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
+                        const SizedBox(width: 8),
                         TextButton.icon(
                           onPressed: _showPairSeniorModal,
                           icon: const Icon(Icons.add_link_rounded, size: 16),
@@ -597,6 +1062,7 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                 setState(() {
                                   _activeSeniorIndex = idx;
                                 });
+                                _reloadActiveSeniorData();
                               },
                               borderRadius: BorderRadius.circular(20),
                               child: AnimatedContainer(
@@ -722,9 +1188,24 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                     child: Text(
                                       activeSos['address'] != null
                                           ? 'Approx: ${activeSos['address']}'
-                                          : 'GPS: ${activeSos['latitude'] ?? '28.6139'}, ${activeSos['longitude'] ?? '77.2090'}',
+                                          : (activeSos['latitude'] != null && activeSos['longitude'] != null
+                                              ? 'GPS: ${activeSos['latitude']}, ${activeSos['longitude']}'
+                                              : 'GPS location unavailable'),
                                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.navy),
                                     ),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: () {
+                                      ExternalActionHelper.launchMapsDirections(
+                                        context,
+                                        latitude: (activeSos['latitude'] as num?)?.toDouble(),
+                                        longitude: (activeSos['longitude'] as num?)?.toDouble(),
+                                        address: activeSos['address']?.toString(),
+                                        label: '${senior.name} SOS Location',
+                                      );
+                                    },
+                                    icon: const Icon(Icons.directions_rounded, size: 16, color: AppColors.coralRed),
+                                    label: const Text('Map', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AppColors.coralRed)),
                                   ),
                                 ],
                               ),
@@ -740,8 +1221,12 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                     ),
                                     onPressed: () {
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(content: Text('Calling ${senior.name}...')),
+                                      ExternalActionHelper.launchPhoneCall(
+                                        context,
+                                        senior.phoneNumber.isNotEmpty
+                                            ? senior.phoneNumber
+                                            : _familyOverview?['senior']?['phone_number']?.toString(),
+                                        contactName: senior.name,
                                       );
                                     },
                                     icon: const Icon(Icons.call, size: 18),
@@ -757,8 +1242,10 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                     ),
                                     onPressed: () {
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(content: Text('Dialing Emergency Helpline 112 / 108...')),
+                                      ExternalActionHelper.launchPhoneCall(
+                                        context,
+                                        '112',
+                                        contactName: 'Emergency Helpline 112',
                                       );
                                     },
                                     icon: const Icon(Icons.local_hospital_rounded, size: 18),
@@ -828,10 +1315,26 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                '${senior.name}\'s Vitals Overview',
-                                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
+                              Expanded(
+                                child: Text(
+                                  '${senior.name}\'s Vitals Overview',
+                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
+                              const SizedBox(width: 8),
+                              TextButton(
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => WalkingHistoryScreen(seniorId: senior.id),
+                                    ),
+                                  );
+                                },
+                                child: const Text('Walking History', style: TextStyle(fontWeight: FontWeight.w700, color: Color(0xFF8B5CF6))),
+                              ),
+                              const SizedBox(width: 8),
                               TextButton(
                                 onPressed: () {
                                   Navigator.push(
@@ -846,69 +1349,133 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                             ],
                           ),
                           const SizedBox(height: 6),
-                          Container(
-                            padding: const EdgeInsets.all(10),
-                            decoration: BoxDecoration(
-                              color: AppColors.background,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.sentiment_satisfied_alt_rounded, color: AppColors.mintGreen, size: 20),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    senior.dailyWellbeingStatus,
-                                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.navy),
+                          if (_isLoadingOverview)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 16),
+                              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                            )
+                          else if (_overviewError != null)
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AppColors.coralLight,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.error_outline_rounded, color: AppColors.coralRed, size: 18),
+                                  const SizedBox(width: 8),
+                                  Expanded(child: Text(_overviewError!, style: const TextStyle(fontSize: 12, color: AppColors.navy))),
+                                  TextButton(onPressed: () => _loadFamilyOverview(seniorId: _activeSeniorId), child: const Text('Retry')),
+                                ],
+                              ),
+                            )
+                          else ...[
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: AppColors.background,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    _hasConsent ? Icons.sentiment_satisfied_alt_rounded : Icons.lock_outline_rounded,
+                                    color: _hasConsent ? AppColors.mintGreen : AppColors.warmAmber,
+                                    size: 20,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      senior.dailyWellbeingStatus,
+                                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.navy),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 14),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _buildMetricBadge(
-                                  title: 'Blood Pressure',
-                                  value: senior.bloodPressure,
-                                  icon: Icons.favorite_rounded,
-                                  color: const Color(0xFFFF5D7D),
-                                ),
+                            if (_hasConsent) ...[
+                              const SizedBox(height: 14),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _buildMetricBadge(
+                                      title: 'Blood Pressure',
+                                      value: senior.bloodPressure,
+                                      icon: Icons.favorite_rounded,
+                                      color: const Color(0xFFFF5D7D),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: _buildMetricBadge(
+                                      title: 'Blood Glucose',
+                                      value: senior.bloodSugar,
+                                      icon: Icons.water_drop_rounded,
+                                      color: const Color(0xFF3B82F6),
+                                    ),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _buildMetricBadge(
-                                  title: 'Blood Glucose',
-                                  value: senior.bloodSugar,
-                                  icon: Icons.water_drop_rounded,
-                                  color: const Color(0xFF3B82F6),
-                                ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _buildMetricBadge(
+                                      title: 'Heart Pulse',
+                                      value: senior.heartRate,
+                                      icon: Icons.speed_rounded,
+                                      color: const Color(0xFF10B981),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: _buildMetricBadge(
+                                      title: 'Oxygen SpO2',
+                                      value: senior.oxygenLevel,
+                                      icon: Icons.air_rounded,
+                                      color: const Color(0xFF06B6D4),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _buildMetricBadge(
+                                      title: 'Body Temp',
+                                      value: senior.temperature,
+                                      icon: Icons.thermostat_rounded,
+                                      color: const Color(0xFFF59E0B),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: _buildMetricBadge(
+                                      title: 'Last Reading',
+                                      value: senior.vitalsRecordedAt.isNotEmpty ? senior.vitalsRecordedAt : 'Not recorded',
+                                      icon: Icons.access_time_rounded,
+                                      color: AppColors.primaryBlue,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: _buildMetricBadge(
+                                      title: 'Steps Walked',
+                                      value: '${senior.currentSteps} / ${senior.dailyStepsGoal}',
+                                      icon: Icons.directions_walk_rounded,
+                                      color: const Color(0xFF8B5CF6),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _buildMetricBadge(
-                                  title: 'Heart Pulse',
-                                  value: senior.heartRate,
-                                  icon: Icons.speed_rounded,
-                                  color: const Color(0xFF10B981),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _buildMetricBadge(
-                                  title: 'Oxygen SpO2',
-                                  value: senior.oxygenLevel,
-                                  icon: Icons.air_rounded,
-                                  color: const Color(0xFF06B6D4),
-                                ),
-                              ),
-                            ],
-                          ),
+                          ],
                         ],
                       ),
                     ),
@@ -929,25 +1496,41 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Row(
-                                children: [
-                                  Icon(Icons.medication_rounded, color: AppColors.primaryBlue),
-                                  SizedBox(width: 8),
-                                  Text(
-                                    'Medicine Adherence',
-                                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
-                                  ),
-                                ],
+                              const Expanded(
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.medication_rounded, color: AppColors.primaryBlue),
+                                    SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Medicine Adherence',
+                                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
+                              const SizedBox(width: 8),
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                 decoration: BoxDecoration(
-                                  color: AppColors.mintBg,
+                                  color: (adherenceData?['missed_medicines'] ?? 0) > 0
+                                      ? AppColors.coralLight
+                                      : AppColors.mintBg,
                                   borderRadius: BorderRadius.circular(8),
                                 ),
                                 child: Text(
-                                  '$takenMeds of $totalMeds Taken',
-                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.mintGreen),
+                                  (adherenceData?['missed_medicines'] ?? 0) > 0
+                                      ? '$takenMeds/$totalMeds Taken • ${adherenceData?['missed_medicines']} Missed'
+                                      : '$takenMeds of $totalMeds Taken',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: (adherenceData?['missed_medicines'] ?? 0) > 0
+                                        ? AppColors.coralRed
+                                        : AppColors.mintGreen,
+                                  ),
                                 ),
                               ),
                             ],
@@ -967,6 +1550,8 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                           if (liveMeds.isNotEmpty)
                             ...liveMeds.map((med) {
                               final isTaken = med['is_taken'] == true;
+                              final isMissed = med['is_missed'] == true;
+                              final isSkipped = med['is_skipped'] == true;
                               final needsRefill = med['needs_refill'] == true;
                               final name = med['name'] ?? 'Medicine';
                               final dose = med['dosage'] ?? '';
@@ -978,8 +1563,12 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                 child: Row(
                                   children: [
                                     Icon(
-                                      isTaken ? Icons.check_circle_rounded : Icons.schedule_rounded,
-                                      color: isTaken ? AppColors.mintGreen : AppColors.warmAmber,
+                                      isTaken
+                                          ? Icons.check_circle_rounded
+                                          : (isMissed ? Icons.warning_rounded : Icons.schedule_rounded),
+                                      color: isTaken
+                                          ? AppColors.mintGreen
+                                          : (isMissed ? AppColors.coralRed : AppColors.warmAmber),
                                       size: 20,
                                     ),
                                     const SizedBox(width: 10),
@@ -1010,11 +1599,19 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                             ],
                                           ),
                                           Text(
-                                            isTaken ? 'Taken today' : 'Scheduled for $time (Pending)',
+                                            isTaken
+                                                ? 'Taken today'
+                                                : (isMissed
+                                                    ? 'Missed dose ($time)'
+                                                    : (isSkipped
+                                                        ? 'Skipped today ($time)'
+                                                        : 'Scheduled for $time (Pending)')),
                                             style: TextStyle(
                                               fontSize: 11.5,
-                                              color: isTaken ? AppColors.mintGreen : AppColors.textSecondary,
-                                              fontWeight: isTaken ? FontWeight.w600 : FontWeight.normal,
+                                              color: isTaken
+                                                  ? AppColors.mintGreen
+                                                  : (isMissed ? AppColors.coralRed : AppColors.textSecondary),
+                                              fontWeight: (isTaken || isMissed) ? FontWeight.w600 : FontWeight.normal,
                                             ),
                                           ),
                                         ],
@@ -1024,13 +1621,61 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                 ),
                               );
                             })
-                          else ...[
-                            _buildDoseStatusRow('Vitamin D3 (1000 IU)', 'Taken at 08:05 AM', true),
-                            const Divider(height: 16),
-                            _buildDoseStatusRow('Calcium Citrate (500 mg)', 'Scheduled for 01:30 PM (Pending)', false),
-                            const Divider(height: 16),
-                            _buildDoseStatusRow('Blood Pressure Med (5 mg)', 'Scheduled for 08:00 PM (Pending)', false),
-                          ],
+                          else
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 8),
+                              child: Text(
+                                'No active medication schedules synced for today.',
+                                style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 20),
+
+                    // UPCOMING DOCTOR APPOINTMENTS & CARE SCHEDULES
+                    Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(22),
+                        border: Border.all(color: AppColors.cardBorder),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Row(
+                            children: [
+                              Icon(Icons.event_note_rounded, color: AppColors.primaryBlue),
+                              SizedBox(width: 8),
+                              Text(
+                                'Upcoming Appointments & Care Shifts',
+                                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: const CircleAvatar(
+                              backgroundColor: AppColors.softLavenderBg,
+                              child: Icon(Icons.local_hospital_rounded, color: AppColors.softLavender, size: 20),
+                            ),
+                            title: const Text('Next Doctor Appointment', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppColors.navy)),
+                            subtitle: Text(senior.nextAppointment, style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary)),
+                          ),
+                          const Divider(height: 12),
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: const CircleAvatar(
+                              backgroundColor: AppColors.warmAmberBg,
+                              child: Icon(Icons.schedule_rounded, color: AppColors.warmAmber, size: 20),
+                            ),
+                            title: const Text('Next Caregiver Shift', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppColors.navy)),
+                            subtitle: Text(senior.nextCaregiverShift, style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary)),
+                          ),
                         ],
                       ),
                     ),
@@ -1051,21 +1696,27 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Row(
-                                children: [
-                                  const Icon(Icons.photo_library_rounded, color: AppColors.primaryBlue),
-                                  const SizedBox(width: 8),
-                                  const Text(
-                                    'Family Memory Album',
-                                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    '(${_familyPhotos.length})',
-                                    style: const TextStyle(fontSize: 13, color: AppColors.textSecondary, fontWeight: FontWeight.w700),
-                                  ),
-                                ],
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.photo_library_rounded, color: AppColors.primaryBlue),
+                                    const SizedBox(width: 8),
+                                    const Flexible(
+                                      child: Text(
+                                        'Family Memory Album',
+                                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      '(${_familyPhotos.length})',
+                                      style: const TextStyle(fontSize: 13, color: AppColors.textSecondary, fontWeight: FontWeight.w700),
+                                    ),
+                                  ],
+                                ),
                               ),
+                              const SizedBox(width: 8),
                               ElevatedButton.icon(
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: AppColors.primaryBlue,
@@ -1112,7 +1763,7 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                 separatorBuilder: (_, __) => const SizedBox(width: 14),
                                 itemBuilder: (ctx, i) {
                                   final p = _familyPhotos[i];
-                                  final url = p['image_url'] ?? '';
+                                  final url = _apiService.getAuthenticatedPhotoUrl(p);
                                   final title = p['title'] ?? 'Family Memory';
                                   final caption = p['caption'] ?? '';
                                   final photoId = p['id'] ?? '';
@@ -1151,8 +1802,16 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                               child: InkWell(
                                                 onTap: () async {
                                                   if (photoId.isNotEmpty) {
-                                                    await _apiService.deleteFamilyPhoto(photoId);
-                                                    _loadFamilyPhotos();
+                                                    try {
+                                                      await _apiService.deleteFamilyPhoto(photoId, seniorId: _activeSeniorId);
+                                                      await _loadFamilyPhotos(seniorId: _activeSeniorId);
+                                                    } catch (e) {
+                                                      if (mounted) {
+                                                        ScaffoldMessenger.of(context).showSnackBar(
+                                                          SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+                                                        );
+                                                      }
+                                                    }
                                                   }
                                                 },
                                                 child: Container(
@@ -1214,21 +1873,27 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Row(
-                                children: [
-                                  const Icon(Icons.favorite_rounded, color: AppColors.coralRed),
-                                  const SizedBox(width: 8),
-                                  const Text(
-                                    'Care Notes & Messages',
-                                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    '(${_familyNotes.length})',
-                                    style: const TextStyle(fontSize: 13, color: AppColors.textSecondary, fontWeight: FontWeight.w700),
-                                  ),
-                                ],
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.favorite_rounded, color: AppColors.coralRed),
+                                    const SizedBox(width: 8),
+                                    const Flexible(
+                                      child: Text(
+                                        'Care Notes & Messages',
+                                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      '(${_familyNotes.length})',
+                                      style: const TextStyle(fontSize: 13, color: AppColors.textSecondary, fontWeight: FontWeight.w700),
+                                    ),
+                                  ],
+                                ),
                               ),
+                              const SizedBox(width: 8),
                               ElevatedButton.icon(
                                 style: ElevatedButton.styleFrom(
                                   backgroundColor: AppColors.warmAmber,
@@ -1308,8 +1973,16 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                     InkWell(
                                       onTap: () async {
                                         if (noteId.isNotEmpty) {
-                                          await _apiService.deleteFamilyNote(noteId);
-                                          _loadFamilyNotes();
+                                          try {
+                                            await _apiService.deleteFamilyNote(noteId, seniorId: _activeSeniorId);
+                                            await _loadFamilyNotes(seniorId: _activeSeniorId);
+                                          } catch (e) {
+                                            if (mounted) {
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+                                              );
+                                            }
+                                          }
                                         }
                                       },
                                       child: const Padding(
@@ -1359,9 +2032,9 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                       senior.assignedCaregiverName,
                                       style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.navy),
                                     ),
-                                    const Text(
-                                      'Seva Care Agency • Scheduled Visit Today at 02:00 PM',
-                                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                    Text(
+                                      senior.nextCaregiverShift,
+                                      style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
                                     ),
                                   ],
                                 ),
@@ -1369,8 +2042,10 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                               IconButton(
                                 icon: const Icon(Icons.phone_rounded, color: AppColors.primaryBlue),
                                 onPressed: () {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('Calling Caregiver ${senior.assignedCaregiverPhone}...')),
+                                  ExternalActionHelper.launchPhoneCall(
+                                    context,
+                                    senior.assignedCaregiverPhone,
+                                    contactName: senior.assignedCaregiverName,
                                   );
                                 },
                               ),
@@ -1383,49 +2058,127 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                     const SizedBox(height: 20),
 
                     // VISIT PLANNING & CALENDAR
-                    Container(
-                      padding: const EdgeInsets.all(18),
-                      decoration: BoxDecoration(
-                        color: AppColors.backgroundWarm,
-                        borderRadius: BorderRadius.circular(22),
-                        border: Border.all(color: const Color(0xFFF0E4C5)),
-                      ),
-                      child: Row(
-                        children: [
-                          const CircleAvatar(
-                            backgroundColor: AppColors.warmAmber,
-                            child: Icon(Icons.calendar_month_rounded, color: Colors.white),
+                    Builder(
+                      builder: (context) {
+                        final plannedVisits = _familyNotes.where((n) {
+                          final c = (n['content'] ?? '').toString();
+                          return c.startsWith('Family Visit:') ||
+                              c.startsWith('Family Visit Plan:') ||
+                              c.startsWith('Planned Visit');
+                        }).toList();
+
+                        return Container(
+                          padding: const EdgeInsets.all(18),
+                          decoration: BoxDecoration(
+                            color: AppColors.backgroundWarm,
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(color: const Color(0xFFF0E4C5)),
                           ),
-                          const SizedBox(width: 14),
-                          const Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Family Visit Planning',
-                                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.navy),
-                                ),
-                                SizedBox(height: 2),
-                                Text(
-                                  'Coordinate family check-ins and personal visits',
-                                  style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                                ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const CircleAvatar(
+                                    backgroundColor: AppColors.warmAmber,
+                                    child: Icon(Icons.calendar_month_rounded, color: Colors.white),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  const Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Family Visit Planning',
+                                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.navy),
+                                        ),
+                                        SizedBox(height: 2),
+                                        Text(
+                                          'Coordinate family check-ins and personal visits',
+                                          style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  ElevatedButton(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: AppColors.warmAmber,
+                                      foregroundColor: Colors.white,
+                                      minimumSize: const Size(0, 40),
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                    ),
+                                    onPressed: _showScheduleVisitModal,
+                                    child: const Text('Plan Visit'),
+                                  ),
+                                ],
+                              ),
+                              if (plannedVisits.isNotEmpty) ...[
+                                const SizedBox(height: 12),
+                                ...plannedVisits.take(3).map((visit) {
+                                  final vContent = (visit['content'] ?? '').toString();
+                                  final vAuthor = (visit['author_name'] ?? 'Family').toString();
+                                  final vId = (visit['id'] ?? '').toString();
+                                  return Container(
+                                    margin: const EdgeInsets.only(top: 8),
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(color: AppColors.warmAmber.withAlpha(90)),
+                                    ),
+                                    child: Row(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Icon(Icons.event_available_rounded, size: 18, color: AppColors.warmAmber),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                vContent,
+                                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.navy),
+                                              ),
+                                              const SizedBox(height: 3),
+                                              Text(
+                                                'Planned by $vAuthor',
+                                                style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        if (vId.isNotEmpty)
+                                          IconButton(
+                                            tooltip: 'Cancel Visit',
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(),
+                                            icon: const Icon(Icons.close_rounded, size: 18, color: Colors.black45),
+                                            onPressed: () async {
+                                              try {
+                                                await _apiService.deleteFamilyNote(vId, seniorId: _activeSeniorId);
+                                                await _loadFamilyNotes(seniorId: _activeSeniorId);
+                                              } catch (e) {
+                                                if (mounted) {
+                                                  ScaffoldMessenger.of(context).showSnackBar(
+                                                    SnackBar(
+                                                      content: Text(e.toString().replaceFirst('Exception: ', '')),
+                                                      backgroundColor: AppColors.coralRed,
+                                                    ),
+                                                  );
+                                                }
+                                              }
+                                            },
+                                          ),
+                                      ],
+                                    ),
+                                  );
+                                }),
                               ],
-                            ),
+                            ],
                           ),
-                          ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.warmAmber,
-                              foregroundColor: Colors.white,
-                              minimumSize: const Size(0, 40),
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                            ),
-                            onPressed: _showScheduleVisitModal,
-                            child: const Text('Plan Visit'),
-                          ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
 
                     const SizedBox(height: 20),
@@ -1444,15 +2197,20 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Row(
-                                children: [
-                                  Icon(Icons.lock_person_rounded, color: AppColors.primaryBlue),
-                                  SizedBox(width: 8),
-                                  Text(
-                                    'Shared Health Records & Consent',
-                                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.navy),
-                                  ),
-                                ],
+                              const Expanded(
+                                child: Row(
+                                  children: [
+                                    Icon(Icons.lock_person_rounded, color: AppColors.primaryBlue),
+                                    SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Shared Health Records & Consent',
+                                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.navy),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                               Switch(
                                 value: _hasConsent,
@@ -1523,8 +2281,12 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                                       icon: const Icon(Icons.download_rounded, color: AppColors.primaryBlue),
                                       tooltip: 'Download File',
                                       onPressed: () {
-                                        final url = _apiService.getDocumentDownloadUrl(doc.id);
-                                        openDocumentFile(url, filename: '${doc.title}.pdf');
+                                        final url = _apiService.getDocumentDownloadUrl(doc.id, seniorId: _activeSeniorId);
+                                        openDocumentFile(
+                                          url,
+                                          filename: doc.suggestedFilename,
+                                          context: context,
+                                        );
                                       },
                                     ),
                                   ),
@@ -1537,6 +2299,13 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
                   ],
                 ),
               ),
+            ),
+
+            // App-wide Voice Navigation & RAM Command trigger
+            const Positioned(
+              left: 18,
+              bottom: 30,
+              child: VoiceCommandButton(),
             ),
 
             // Circular Floating SOS
@@ -1578,28 +2347,6 @@ class _FamilyDashboardScreenState extends State<FamilyDashboardScreen> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildDoseStatusRow(String medName, String status, bool isTaken) {
-    return Row(
-      children: [
-        Icon(
-          isTaken ? Icons.check_circle_rounded : Icons.schedule_rounded,
-          color: isTaken ? AppColors.mintGreen : AppColors.warmAmber,
-          size: 18,
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(medName, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.navy)),
-              Text(status, style: TextStyle(fontSize: 11.5, color: isTaken ? AppColors.mintGreen : AppColors.textSecondary)),
-            ],
-          ),
-        ),
-      ],
     );
   }
 

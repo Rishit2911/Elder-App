@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/utils/voice_navigation_helper.dart';
+import '../../../core/utils/wake_word_helper.dart';
 import '../../../core/widgets/circular_sos_button.dart';
 import '../../../data/models/chat_message_model.dart';
 import '../../../data/services/api_service.dart';
@@ -34,6 +37,12 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
   bool _isListening = false;
   bool _autoReadoutEnabled = true;
   String? _currentlySpeakingId;
+  String? _conversationId;
+  String? _selectedSeniorId;
+  String? _lastClarificationPrompt;
+  List<Map<String, dynamic>> _candidateSeniors = [];
+  Timer? _voiceAutoSendTimer;
+  final WakeWordCoordinator _wakeCoordinator = WakeWordCoordinator();
 
   final List<ChatMessageModel> _messages = [];
 
@@ -67,7 +76,9 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
   }
 
   Future<void> _initSpeechEngine() async {
-    await _speech.initialize();
+    if (!kIsWeb) {
+      await _speech.initialize();
+    }
 
     _speech.onSpeakingStarted = () {
       if (mounted) setState(() {});
@@ -80,6 +91,65 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
         });
       }
     };
+
+    _speech.onListeningStopped = () {
+      if (mounted && _isListening) {
+        setState(() {
+          _isListening = false;
+        });
+      }
+    };
+
+    _wakeCoordinator.attachUi(
+      context: context,
+      speechService: _speech,
+      apiService: _api,
+      onCustomChatResult: _onWakeWordCommandResult,
+    );
+  }
+
+  void _onWakeWordCommandResult(String spokenCommand, Map<String, dynamic> res) {
+    if (!mounted) return;
+    if (res['conversation_id'] != null) {
+      _conversationId = res['conversation_id'].toString();
+    } else if (res['session_id'] != null) {
+      _conversationId = res['session_id'].toString();
+    }
+    final replyText = (res['reply_text'] ?? res['response_text'] ?? 'Done.').toString();
+    final intent = res['detected_intent']?.toString();
+    final audioUrl = res['audio_tts_url']?.toString();
+    final actionCard = res['action_card'] as Map<String, dynamic>?;
+    final navTarget = (res['navigation_target'] ?? res['action_triggered'])?.toString();
+
+    final userMsg = ChatMessageModel(
+      id: 'user-wake-${DateTime.now().millisecondsSinceEpoch}',
+      text: spokenCommand,
+      sender: MessageSender.user,
+      timestamp: DateTime.now(),
+      status: MessageDeliveryStatus.sent,
+    );
+    final assistantMsg = ChatMessageModel(
+      id: 'ram-wake-${DateTime.now().millisecondsSinceEpoch}',
+      text: replyText,
+      sender: MessageSender.assistant,
+      timestamp: DateTime.now(),
+      intent: intent,
+      audioTtsUrl: audioUrl,
+      actionCard: actionCard,
+    );
+
+    setState(() {
+      _messages.add(userMsg);
+      _messages.add(assistantMsg);
+    });
+    _scrollToBottom();
+
+    if (_autoReadoutEnabled) {
+      _speakMessage(assistantMsg);
+    }
+    if (actionCard == null && navTarget != null && navTarget.isNotEmpty) {
+      VoiceNavigationHelper.navigateToTarget(context, navTarget);
+    }
   }
 
   void _addWelcomeGreeting() {
@@ -112,7 +182,10 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
                 id: (item['id'] ?? 'hist-$i').toString(),
                 text: (item['text'] ?? '').toString(),
                 sender: roleStr == 'user' ? MessageSender.user : MessageSender.assistant,
-                timestamp: DateTime.tryParse((item['created_at'] ?? '').toString()) ?? DateTime.now(),
+                timestamp: DateTime.tryParse(
+                      (item['timestamp'] ?? item['created_at'] ?? '').toString(),
+                    ) ??
+                    DateTime.now(),
                 intent: item['detected_intent']?.toString(),
               ),
             );
@@ -134,6 +207,8 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
 
   @override
   void dispose() {
+    _voiceAutoSendTimer?.cancel();
+    _wakeCoordinator.detachUi(customHandler: _onWakeWordCommandResult);
     _pulseController.dispose();
     _textController.dispose();
     _scrollController.dispose();
@@ -155,7 +230,8 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
   }
 
   Future<void> _sendQuery(String query) async {
-    final cleanQuery = query.trim();
+    _voiceAutoSendTimer?.cancel();
+    final cleanQuery = WakeWordHelper.stripOptionalWakePrefix(query);
     if (cleanQuery.isEmpty) return;
 
     // Stop active TTS or STT
@@ -182,16 +258,30 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
 
     try {
       // 1. Call Backend FastAPI Assistant Endpoint: POST /api/v1/assistant/chat
-      final detectedLang = RegExp(r'[\u0900-\u097F]').hasMatch(cleanQuery) ? 'hi' : 'en';
+      final detectedLang = RegExp(r'[\u0900-\u097F]').hasMatch(cleanQuery) ? 'hi' : 'auto';
       final res = await _api.chatWithAssistant(
         message: cleanQuery,
+        seniorId: _selectedSeniorId,
+        conversationId: _conversationId,
         language: detectedLang,
       );
+      if (res['conversation_id'] != null) {
+        _conversationId = res['conversation_id'].toString();
+      } else if (res['session_id'] != null) {
+        _conversationId = res['session_id'].toString();
+      }
+      final candidates = (res['candidate_seniors'] as List?)
+              ?.whereType<Map<String, dynamic>>()
+              .toList() ??
+          const [];
+      final needsClarification = res['requires_clarification'] == true && candidates.isNotEmpty;
       final replyText = res['reply_text'] ??
           res['response_text'] ??
           'Your request has been recorded.';
       final intent = res['detected_intent']?.toString();
       final audioUrl = res['audio_tts_url']?.toString();
+      final actionCard = res['action_card'] as Map<String, dynamic>?;
+      final navTarget = (res['navigation_target'] ?? res['action_triggered'])?.toString();
 
       final assistantMsg = ChatMessageModel(
         id: 'ram-${DateTime.now().millisecondsSinceEpoch}',
@@ -200,18 +290,25 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
         timestamp: DateTime.now(),
         intent: intent,
         audioTtsUrl: audioUrl,
+        actionCard: actionCard,
       );
 
       if (!mounted) return;
       setState(() {
         _messages.add(assistantMsg);
         _isLoading = false;
+        _candidateSeniors = needsClarification ? candidates : [];
+        _lastClarificationPrompt = needsClarification ? cleanQuery : null;
       });
       _scrollToBottom();
 
       // Read aloud automatically if enabled for senior convenience
       if (_autoReadoutEnabled) {
         _speakMessage(assistantMsg);
+      }
+
+      if (actionCard == null && navTarget != null && navTarget.isNotEmpty) {
+        await VoiceNavigationHelper.navigateToTarget(context, navTarget);
       }
     } catch (e) {
       debugPrint('[AIAssistantScreen] Backend chat error: $e');
@@ -255,25 +352,45 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
   }
 
   Future<void> _toggleVoiceRecording() async {
+    _voiceAutoSendTimer?.cancel();
     if (_isListening) {
       await _speech.stopListening();
       setState(() => _isListening = false);
+      if (_textController.text.trim().isNotEmpty) {
+        await _sendQuery(_textController.text);
+      }
       return;
     }
 
+    if (_wakeCoordinator.isEnabled) {
+      await _wakeCoordinator.stop();
+    }
+    _speech.onListeningStopped = () {
+      if (mounted) setState(() => _isListening = false);
+    };
+
     final success = await _speech.startListening(
       onResult: (spokenText) {
+        if (!mounted) return;
         setState(() {
           _textController.text = spokenText;
         });
+        _voiceAutoSendTimer?.cancel();
+        _voiceAutoSendTimer = Timer(const Duration(milliseconds: 1400), () {
+          if (mounted && _isListening && _textController.text.trim().isNotEmpty && !_isLoading) {
+            _sendQuery(_textController.text);
+          }
+        });
       },
       onError: (errorMsg) {
+        _voiceAutoSendTimer?.cancel();
+        if (!mounted) return;
         setState(() => _isListening = false);
         _showPermissionOrErrorDialog(errorMsg);
       },
     );
 
-    if (success) {
+    if (success && mounted) {
       setState(() => _isListening = true);
     }
   }
@@ -435,6 +552,43 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
           ],
         ),
         actions: [
+          AnimatedBuilder(
+            animation: _wakeCoordinator,
+            builder: (context, _) {
+              final wakeOn = _wakeCoordinator.isEnabled;
+              return Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: ActionChip(
+                  backgroundColor: wakeOn ? AppColors.mintGreen : AppColors.primaryLight,
+                  side: BorderSide(color: wakeOn ? AppColors.mintGreen : AppColors.primaryBlue.withAlpha(80)),
+                  avatar: Icon(
+                    wakeOn ? Icons.record_voice_over_rounded : Icons.hearing_rounded,
+                    size: 16,
+                    color: wakeOn ? Colors.white : AppColors.primaryBlue,
+                  ),
+                  label: Text(
+                    wakeOn ? 'RAM ON' : 'Say RAM',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: wakeOn ? Colors.white : AppColors.primaryBlue,
+                    ),
+                  ),
+                  onPressed: () async {
+                    final ok = await _wakeCoordinator.toggle(
+                      context: context,
+                      speechService: _speech,
+                      apiService: _api,
+                      onCustomChatResult: _onWakeWordCommandResult,
+                    );
+                    if (!ok && _wakeCoordinator.lastError != null && context.mounted) {
+                      _showPermissionOrErrorDialog(_wakeCoordinator.lastError!);
+                    }
+                  },
+                ),
+              );
+            },
+          ),
           IconButton(
             tooltip: _autoReadoutEnabled ? 'Voice readout enabled' : 'Voice readout muted',
             icon: Icon(
@@ -530,6 +684,54 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
                     ],
                   ),
                 ),
+
+              // Hands-free "Say RAM" Wake-Word status banner
+              AnimatedBuilder(
+                animation: _wakeCoordinator,
+                builder: (context, _) {
+                  if (!_wakeCoordinator.isEnabled) return const SizedBox.shrink();
+                  final phase = _wakeCoordinator.phase;
+                  final isAwake = phase == WakeWordPhase.awakeListening;
+                  final isProc = phase == WakeWordPhase.processing;
+                  String statusLabel = 'Hands-Free Active: Say "RAM" or "Hey RAM" followed by your question';
+                  if (isAwake) {
+                    statusLabel = _wakeCoordinator.heardPreview.isNotEmpty
+                        ? 'RAM heard: "${_wakeCoordinator.heardPreview}"'
+                        : 'RAM is listening... Speak your command now';
+                  } else if (isProc) {
+                    statusLabel = 'Processing your voice request...';
+                  }
+                  return Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    color: isAwake ? AppColors.warmAmberBg : AppColors.mintBg,
+                    child: Row(
+                      children: [
+                        Icon(
+                          isAwake ? Icons.graphic_eq_rounded : Icons.hearing_rounded,
+                          size: 18,
+                          color: isAwake ? const Color(0xFFB45309) : const Color(0xFF1E6C47),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            statusLabel,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: isAwake ? const Color(0xFFB45309) : const Color(0xFF1E6C47),
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => _wakeCoordinator.stop(),
+                          child: const Text('Stop', style: TextStyle(color: AppColors.coralRed, fontWeight: FontWeight.w800, fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
 
               // Active voice listening banner
               if (_isListening)
@@ -631,6 +833,46 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
               ),
 
               const SizedBox(height: 4),
+
+              if (_candidateSeniors.isNotEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  color: AppColors.primaryLight,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        const Text(
+                          'Select Senior: ',
+                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: AppColors.navy),
+                        ),
+                        ..._candidateSeniors.map((cand) {
+                          final cId = cand['senior_id']?.toString() ?? '';
+                          final cName = cand['full_name']?.toString() ?? 'Senior';
+                          final rel = cand['relation_type']?.toString() ?? '';
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 8),
+                            child: ActionChip(
+                              backgroundColor: Colors.white,
+                              label: Text(rel.isNotEmpty ? '$cName ($rel)' : cName),
+                              onPressed: () {
+                                final prompt = _lastClarificationPrompt ?? 'Check medicines for $cName';
+                                setState(() {
+                                  _selectedSeniorId = cId;
+                                  _conversationId = null;
+                                  _candidateSeniors = [];
+                                  _lastClarificationPrompt = null;
+                                });
+                                _sendQuery(prompt);
+                              },
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
+                ),
 
               // Elderly-accessible input bar
               Container(
@@ -777,6 +1019,59 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
     );
   }
 
+  Future<void> _handleActionDecision(ChatMessageModel msg, bool confirm) async {
+    final card = msg.actionCard;
+    if (card == null || msg.actionHandled) return;
+    final actionId = card['action_id']?.toString() ?? '';
+    final token = card['confirmation_token']?.toString() ?? '';
+    if (actionId.isEmpty || token.isEmpty) return;
+
+    try {
+      final result = await _api.confirmAssistantAction(
+        actionId: actionId,
+        confirmationToken: token,
+        decision: confirm ? 'confirm' : 'cancel',
+      );
+      if (!mounted) return;
+      final idx = _messages.indexWhere((m) => m.id == msg.id);
+      final bool isFailed = result['confirmation_status'] == 'failed' ||
+          (result['error_message']?.toString().isNotEmpty == true);
+      final bool isExecuted = confirm &&
+          !isFailed &&
+          (result['confirmation_status'] == 'executed' ||
+              result['success'] == true ||
+              result['message'] != null);
+      final String displayMsg = !confirm
+          ? (result['result_summary']?.toString() ?? 'Action cancelled.')
+          : (isExecuted
+              ? (result['result_summary'] ?? result['message'] ?? 'Action completed.').toString()
+              : (result['error_message'] ?? result['result_summary'] ?? 'Action could not be completed.').toString());
+      setState(() {
+        if (idx >= 0) {
+          _messages[idx] = msg.copyWith(actionHandled: true);
+        }
+        _messages.add(
+          ChatMessageModel(
+            id: 'ram-act-${DateTime.now().millisecondsSinceEpoch}',
+            text: displayMsg,
+            sender: MessageSender.assistant,
+            timestamp: DateTime.now(),
+            intent: confirm ? (isExecuted ? 'action_executed' : 'action_failed') : 'action_cancelled',
+          ),
+        );
+      });
+      _scrollToBottom();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: AppColors.coralRed,
+        ),
+      );
+    }
+  }
+
   Widget _buildMessageBubble(ChatMessageModel msg) {
     final isUser = msg.sender == MessageSender.user;
     final timeStr = DateFormat('hh:mm a').format(msg.timestamp);
@@ -864,6 +1159,53 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
                           color: isUser ? Colors.white : AppColors.textPrimary,
                         ),
                       ),
+
+                      if (!isUser && msg.actionCard != null && !msg.actionHandled) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppColors.background,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppColors.primaryBlue.withAlpha(80)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                msg.actionCard!['title']?.toString() ?? 'Confirm Action',
+                                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppColors.navy),
+                              ),
+                              if ((msg.actionCard!['description']?.toString() ?? '').isNotEmpty) ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  msg.actionCard!['description'].toString(),
+                                  style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
+                                ),
+                              ],
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed: () => _handleActionDecision(msg, false),
+                                      child: Text(msg.actionCard!['cancel_label']?.toString() ?? 'Cancel'),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: ElevatedButton(
+                                      style: ElevatedButton.styleFrom(backgroundColor: AppColors.mintGreen, foregroundColor: Colors.white),
+                                      onPressed: () => _handleActionDecision(msg, true),
+                                      child: Text(msg.actionCard!['confirm_label']?.toString() ?? 'Confirm'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
 
                       const SizedBox(height: 6),
 

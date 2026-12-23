@@ -48,16 +48,28 @@ class DoctorDirectoryService:
         if params.max_fee is not None:
             query = query.where(DoctorProfile.consultation_fee <= params.max_fee)
 
-        query = query.order_by(DoctorProfile.rating_average.desc(), DoctorProfile.full_name.asc())
+        query = query.order_by(DoctorProfile.rating_average.desc(), DoctorProfile.created_at.asc(), DoctorProfile.full_name.asc())
 
-        count_stmt = select(func.count()).select_from(query.subquery())
-        total_count = (await db.execute(count_stmt)).scalar() or 0
+        raw_results = list((await db.execute(query)).scalars().all())
+        deduped: List[DoctorProfile] = []
+        seen = set()
+        for doc in raw_results:
+            key = (
+                (doc.full_name or "").strip().lower(),
+                (doc.clinic_city or "").strip().lower(),
+                (doc.clinic_locality or "").strip().lower(),
+                (doc.clinic_address or "").strip().lower(),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(doc)
 
+        total_count = len(deduped)
         offset = (params.page - 1) * params.limit
-        paged_query = query.offset(offset).limit(params.limit)
-        results = list((await db.execute(paged_query)).scalars().all())
+        paged_results = deduped[offset: offset + params.limit]
 
-        return results, total_count
+        return paged_results, total_count
 
     @staticmethod
     async def get_doctor_by_id(db: AsyncSession, doctor_id: uuid.UUID) -> Optional[DoctorProfile]:

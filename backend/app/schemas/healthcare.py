@@ -14,7 +14,10 @@ class MedicineCreateRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=150)
     dosage_strength: str = Field(..., max_length=50)
     form: str = Field(..., pattern="^(tablet|capsule|syrup|injection|drops)$")
-    meal_relation: str = Field(..., pattern="^(before_meal|after_meal|with_meal|empty_stomach)$")
+    meal_relation: str = Field(
+        ...,
+        pattern="^(before_meal|after_meal|with_meal|empty_stomach|after_breakfast|after_lunch|after_dinner|bedtime)$",
+    )
     color_code: Optional[str] = None
     start_date: date
     end_date: Optional[date] = None

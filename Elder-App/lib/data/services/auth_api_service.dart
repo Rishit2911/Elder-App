@@ -59,6 +59,9 @@ class AuthApiService {
     if (envUrl.isNotEmpty) return envUrl;
 
     if (kIsWeb) {
+      if (Uri.base.scheme == 'https') {
+        return '${Uri.base.origin}/api/v1';
+      }
       final host = Uri.base.host;
       if (host.isNotEmpty && host != 'localhost') {
         return 'http://$host:8000/api/v1';
@@ -399,6 +402,40 @@ class AuthApiService {
     return _handleResponse(response);
   }
 
+  /// Doctor Registration
+  Future<Map<String, dynamic>> registerDoctor({
+    required String fullName,
+    required String phoneNumber,
+    required String password,
+    required String medicalLicenseNumber,
+    String? email,
+    String specialization = 'Geriatrics',
+    String qualifications = 'MBBS',
+    String clinicCity = 'Delhi NCR',
+    double consultationFee = 500.0,
+  }) async {
+    final uri = Uri.parse('$baseUrl/auth/register/doctor');
+    final payload = {
+      'fullName': fullName,
+      'phoneNumber': phoneNumber,
+      'password': password,
+      'medicalLicenseNumber': medicalLicenseNumber,
+      if (email != null && email.isNotEmpty) 'email': email,
+      'specialization': specialization,
+      'qualifications': qualifications,
+      'clinicCity': clinicCity,
+      'consultationFee': consultationFee,
+    };
+
+    final response = await httpClient.post(
+      uri,
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(payload),
+    );
+
+    return _handleResponse(response);
+  }
+
   // ===========================================================================
   // 2. PASSWORD LOGIN ENDPOINTS (Family, Caregiver, Senior Fallback)
   // ===========================================================================
@@ -574,6 +611,36 @@ class AuthApiService {
       }),
     );
     _handleResponse(response);
+  }
+
+  /// Request Password Reset Code
+  Future<Map<String, dynamic>> requestPasswordReset(String emailOrPhone) async {
+    final uri = Uri.parse('$baseUrl/auth/forgot-password');
+    final response = await httpClient.post(
+      uri,
+      headers: const {'Content-Type': 'application/json'},
+      body: jsonEncode({'emailOrPhone': emailOrPhone.trim()}),
+    );
+    return _handleResponse(response);
+  }
+
+  /// Confirm Password Reset with Code & New Password
+  Future<Map<String, dynamic>> confirmPasswordReset({
+    required String emailOrPhone,
+    required String resetToken,
+    required String newPassword,
+  }) async {
+    final uri = Uri.parse('$baseUrl/auth/reset-password');
+    final response = await httpClient.post(
+      uri,
+      headers: const {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'emailOrPhone': emailOrPhone.trim(),
+        'resetToken': resetToken.trim(),
+        'newPassword': newPassword,
+      }),
+    );
+    return _handleResponse(response);
   }
 
   /// Logout

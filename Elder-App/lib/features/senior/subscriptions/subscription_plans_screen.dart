@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
+import '../../../core/utils/voice_navigation_helper.dart';
 import '../../../core/widgets/circular_sos_button.dart';
 import '../../../data/models/subscription_model.dart';
 import '../../../data/services/subscription_service.dart';
@@ -136,6 +137,11 @@ class _SubscriptionPlansScreenState extends State<SubscriptionPlansScreen> {
                   ),
                 ),
 
+          const Positioned(
+            left: 18,
+            bottom: 24,
+            child: VoiceCommandButton(),
+          ),
           // Floating SOS button
           Positioned(
             right: 18,

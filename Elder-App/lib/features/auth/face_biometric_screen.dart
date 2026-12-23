@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/auth_navigation_helper.dart';
@@ -39,6 +40,7 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
 
   final WebCameraHelper _cameraHelper = WebCameraHelper();
   bool _cameraReady = false;
+  Uint8List? _capturedSelfieBytes;
 
   bool _isLoading = false;
   bool _consentGranted = true;
@@ -89,7 +91,20 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
         return snapshot;
       }
     }
-    throw Exception('Live camera is initializing. Please position your face inside the oval and try again.');
+    // Mobile/LAN HTTP fallback: triggers native device front camera photo capture
+    final fallbackBytes = await _cameraHelper.captureSelfieFallback();
+    if (fallbackBytes != null && fallbackBytes.isNotEmpty) {
+      if (mounted) {
+        setState(() {
+          _capturedSelfieBytes = Uint8List.fromList(fallbackBytes);
+        });
+      }
+      return fallbackBytes;
+    }
+    throw Exception(
+      _cameraHelper.lastErrorReason ??
+          'Camera capture cancelled or unavailable. Please allow camera access or use Password Login.',
+    );
   }
 
   Future<void> _handleReEnrollWithPassword(String password) async {
@@ -388,38 +403,62 @@ class _FaceBiometricScreenState extends State<FaceBiometricScreen>
                             fit: StackFit.expand,
                             alignment: Alignment.center,
                             children: [
-                              // Live Webcam Stream or Fallback Silhouette
+                              // Live Webcam Stream, Captured Selfie Preview, or Guided Fallback
                               if (_cameraReady)
                                 _cameraHelper.buildPreview()
+                              else if (_capturedSelfieBytes != null)
+                                Image.memory(_capturedSelfieBytes!, fit: BoxFit.cover)
                               else
                                 Center(
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.videocam_off_rounded,
-                                        size: 64,
-                                        color: Colors.white.withAlpha(120),
-                                      ),
-                                      const SizedBox(height: 12),
-                                      Text(
-                                        'Camera Hardware Offline',
-                                        style: TextStyle(
-                                          color: Colors.white.withAlpha(220),
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.w700,
+                                  child: SingleChildScrollView(
+                                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.camera_front_rounded,
+                                          size: 46,
+                                          color: Colors.white.withAlpha(185),
                                         ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Camera will be configured during hardware validation.\nUse password login in the interim.',
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                          color: Colors.white.withAlpha(160),
-                                          fontSize: 11,
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          'Selfie Camera Ready',
+                                          style: TextStyle(
+                                            color: Colors.white.withAlpha(235),
+                                            fontSize: 14.5,
+                                            fontWeight: FontWeight.w800,
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          _cameraHelper.lastErrorReason ??
+                                              'Tap the button below to take a selfie with your camera or use Password Login.',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: Colors.white.withAlpha(180),
+                                            fontSize: 11,
+                                            height: 1.3,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        TextButton(
+                                          style: TextButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          onPressed: _initCamera,
+                                          child: const Text(
+                                            'Retry Live Stream',
+                                            style: TextStyle(
+                                              color: AppColors.mintGreen,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
 

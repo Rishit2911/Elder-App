@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../core/utils/voice_navigation_helper.dart';
 import '../../core/widgets/circular_sos_button.dart';
 import '../../core/widgets/custom_button.dart';
 import '../../data/models/caregiver_model.dart';
@@ -17,16 +18,29 @@ class VisitDetailScreen extends StatefulWidget {
 
 class _VisitDetailScreenState extends State<VisitDetailScreen> {
   final TextEditingController _notesController = TextEditingController();
+  final TextEditingController _bpController = TextEditingController();
+  final TextEditingController _pulseController = TextEditingController();
+  final TextEditingController _sugarController = TextEditingController();
+  final Map<int, bool> _taskChecks = {};
+  String _selectedMood = 'calm';
+  bool _isSubmitting = false;
+  String? _validationError;
 
   @override
   void initState() {
     super.initState();
     _notesController.text = widget.visit.notes;
+    for (var i = 0; i < widget.visit.tasks.length; i++) {
+      _taskChecks[i] = widget.visit.tasks[i].isCompleted;
+    }
   }
 
   @override
   void dispose() {
     _notesController.dispose();
+    _bpController.dispose();
+    _pulseController.dispose();
+    _sugarController.dispose();
     super.dispose();
   }
 
@@ -98,59 +112,184 @@ class _VisitDetailScreenState extends State<VisitDetailScreen> {
 
                 const Text('Caregiver Visit Notes & Observations', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy)),
                 const SizedBox(height: 8),
+                if (widget.visit.tasks.isNotEmpty) ...[
+                  ...widget.visit.tasks.asMap().entries.map(
+                    (entry) {
+                      final idx = entry.key;
+                      final task = entry.value;
+                      final checked = _taskChecks[idx] ?? task.isCompleted;
+                      return CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: checked,
+                        title: Text(task.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        onChanged: (v) {
+                          setState(() => _taskChecks[idx] = v ?? false);
+                        },
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                DropdownButtonFormField<String>(
+                  initialValue: _selectedMood,
+                  decoration: const InputDecoration(labelText: 'Observed Senior Mood'),
+                  items: const [
+                    DropdownMenuItem(value: 'calm', child: Text('Calm & Comfortable')),
+                    DropdownMenuItem(value: 'happy', child: Text('Cheerful / Active')),
+                    DropdownMenuItem(value: 'anxious', child: Text('Anxious / Restless')),
+                    DropdownMenuItem(value: 'fatigued', child: Text('Fatigued / Needs Rest')),
+                  ],
+                  onChanged: (v) => setState(() => _selectedMood = v ?? 'calm'),
+                ),
+                const SizedBox(height: 12),
+                const Text('Recorded Visit Vitals (Optional)', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.navy)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _bpController,
+                        keyboardType: TextInputType.datetime,
+                        decoration: const InputDecoration(
+                          labelText: 'BP (mmHg)',
+                          hintText: '120/80',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: _pulseController,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Pulse (bpm)',
+                          hintText: '72',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: _sugarController,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: const InputDecoration(
+                          labelText: 'Sugar (mg/dL)',
+                          hintText: '110',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_validationError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(_validationError!, style: const TextStyle(color: AppColors.coralRed, fontSize: 12.5, fontWeight: FontWeight.w700)),
+                ],
+                const SizedBox(height: 12),
                 TextField(
                   controller: _notesController,
                   maxLines: 4,
                   decoration: const InputDecoration(
-                    hintText: 'Record vitals readings, senior mood, food/hydration intake, or special observations...',
+                    hintText: 'Record visit observations, hydration/meal intake, or care updates...',
                   ),
                 ),
 
                 const SizedBox(height: 24),
 
                 CustomButton(
-                  label: 'Submit & Sign Off Care Report',
+                  label: _isSubmitting ? 'Submitting Report...' : 'Submit & Sign Off Care Report',
                   icon: Icons.check_circle_rounded,
+                  isLoading: _isSubmitting,
                   backgroundColor: AppColors.mintGreen,
-                  onPressed: () async {
+                  onPressed: _isSubmitting
+                      ? null
+                      : () async {
+                    final bpText = _bpController.text.trim();
+                    final pulseText = _pulseController.text.trim();
+                    final sugarText = _sugarController.text.trim();
+
+                    if (bpText.isNotEmpty && !RegExp(r'^\d{2,3}/\d{2,3}$').hasMatch(bpText)) {
+                      setState(() => _validationError = 'Blood pressure must match format e.g. 120/80 mmHg.');
+                      return;
+                    }
+                    int? parsedPulse;
+                    if (pulseText.isNotEmpty) {
+                      parsedPulse = int.tryParse(pulseText);
+                      if (parsedPulse == null || parsedPulse < 30 || parsedPulse > 220) {
+                        setState(() => _validationError = 'Heart rate / pulse must be between 30 and 220 bpm.');
+                        return;
+                      }
+                    }
+                    double? parsedSugar;
+                    if (sugarText.isNotEmpty) {
+                      parsedSugar = double.tryParse(sugarText);
+                      if (parsedSugar == null || parsedSugar < 20.0 || parsedSugar > 800.0) {
+                        setState(() => _validationError = 'Blood glucose must be between 20 and 800 mg/dL.');
+                        return;
+                      }
+                    }
+                    setState(() => _validationError = null);
+
                     final completedActivities = widget.visit.tasks
-                        .where((t) => t.isCompleted)
-                        .map((t) => t.title)
+                        .asMap()
+                        .entries
+                        .where((e) => _taskChecks[e.key] ?? e.value.isCompleted)
+                        .map((e) => e.value.title)
                         .toList();
-                    bool synced = false;
                     final uuidRegex = RegExp(
                         r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
-                    if (uuidRegex.hasMatch(widget.visit.id)) {
-                      try {
-                        await ApiService().submitVisitReport(
-                          bookingId: widget.visit.id,
-                          activitiesPerformed: completedActivities,
-                          moodObservation: 'calm',
-                          caregiverNotes: _notesController.text.trim().length >= 5
-                              ? _notesController.text.trim()
-                              : 'Care visit protocol completed cleanly.',
-                        );
-                        synced = true;
-                      } catch (_) {}
-                    }
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          synced
-                              ? 'Care report submitted & synced with backend!'
-                              : 'Care report saved locally (connect active booking ID to sync).',
+                    if (!uuidRegex.hasMatch(widget.visit.id)) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Valid booking ID required to submit a care report.'),
+                          backgroundColor: AppColors.coralRed,
                         ),
-                        backgroundColor: AppColors.mintGreen,
-                      ),
-                    );
-                    Navigator.pop(context);
+                      );
+                      return;
+                    }
+                    setState(() => _isSubmitting = true);
+                    try {
+                      await ApiService().submitVisitReport(
+                        bookingId: widget.visit.id,
+                        activitiesPerformed: completedActivities.isNotEmpty
+                            ? completedActivities
+                            : ['Routine Wellness Check'],
+                        moodObservation: _selectedMood,
+                        vitalBloodPressure: bpText.isNotEmpty ? bpText : null,
+                        vitalPulse: parsedPulse,
+                        vitalSugar: parsedSugar,
+                        caregiverNotes: _notesController.text.trim().length >= 5
+                            ? _notesController.text.trim()
+                            : 'Care visit protocol completed cleanly.',
+                      );
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Care report submitted & vitals synced with backend!'),
+                          backgroundColor: AppColors.mintGreen,
+                        ),
+                      );
+                      Navigator.pop(context);
+                    } catch (e) {
+                      if (!context.mounted) return;
+                      setState(() => _isSubmitting = false);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Failed to submit care report: ${e.toString().replaceFirst('Exception: ', '')}'),
+                          backgroundColor: AppColors.coralRed,
+                        ),
+                      );
+                    }
                   },
                 ),
               ],
             ),
           ),
 
+          const Positioned(
+            left: 18,
+            bottom: 30,
+            child: VoiceCommandButton(),
+          ),
           // Floating SOS button
           Positioned(
             right: 20,

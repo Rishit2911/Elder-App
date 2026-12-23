@@ -41,6 +41,8 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
   final TextEditingController _relationshipController = TextEditingController(text: 'Son');
   final TextEditingController _cityController = TextEditingController(text: 'Delhi NCR');
   final TextEditingController _hourlyRateController = TextEditingController(text: '300');
+  final TextEditingController _licenseController = TextEditingController();
+  final TextEditingController _specializationController = TextEditingController(text: 'Geriatrics');
 
   late UserRole _selectedRole;
   bool _obscurePassword = true;
@@ -67,6 +69,8 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
     _relationshipController.dispose();
     _cityController.dispose();
     _hourlyRateController.dispose();
+    _licenseController.dispose();
+    _specializationController.dispose();
     super.dispose();
   }
 
@@ -233,6 +237,40 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
           targetRole: UserRole.caregiver,
           clearStack: true,
         );
+      } else if (_selectedRole == UserRole.doctor) {
+        await _apiService.registerDoctor(
+          fullName: name,
+          phoneNumber: phone,
+          password: password,
+          medicalLicenseNumber: _licenseController.text.trim(),
+          specialization: _specializationController.text.trim().isNotEmpty
+              ? _specializationController.text.trim()
+              : 'Geriatrics',
+          clinicCity: _cityController.text.trim(),
+          email: email.isNotEmpty ? email : null,
+        );
+
+        await _apiService.loginPassword(
+          identifier: phone,
+          password: password,
+          role: UserRole.doctor,
+        );
+
+        if (!mounted) return;
+        setState(() => _isLoading = false);
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Welcome Dr. $name! Clinic portal ready.'),
+            backgroundColor: AppColors.mintGreen,
+          ),
+        );
+
+        await navigateToProtectedDashboard(
+          context,
+          targetRole: UserRole.doctor,
+          clearStack: true,
+        );
       }
     } catch (e) {
       if (!mounted) return;
@@ -334,6 +372,15 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                       onTap: () {
                         setState(() {
                           _selectedRole = UserRole.caregiver;
+                        });
+                      },
+                    ),
+                    RoleBadge(
+                      role: UserRole.doctor,
+                      isSelected: _selectedRole == UserRole.doctor,
+                      onTap: () {
+                        setState(() {
+                          _selectedRole = UserRole.doctor;
                         });
                       },
                     ),
@@ -492,6 +539,42 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                           prefixIcon: Icons.currency_rupee_rounded,
                           controller: _hourlyRateController,
                           keyboardType: TextInputType.number,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                ] else if (_selectedRole == UserRole.doctor) ...[
+                  CustomTextField(
+                    label: 'Medical License / Registration No.',
+                    hint: 'e.g. MCI-123456',
+                    prefixIcon: Icons.badge_rounded,
+                    controller: _licenseController,
+                    validator: (v) {
+                      if (_selectedRole == UserRole.doctor && (v == null || v.trim().length < 3)) {
+                        return 'Please enter valid medical license number';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: CustomTextField(
+                          label: 'Specialization',
+                          hint: 'e.g. Geriatrics',
+                          prefixIcon: Icons.medical_services_rounded,
+                          controller: _specializationController,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: CustomTextField(
+                          label: 'Clinic City',
+                          hint: 'e.g. Delhi NCR',
+                          prefixIcon: Icons.location_city_rounded,
+                          controller: _cityController,
                         ),
                       ),
                     ],

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'core/theme/app_theme.dart';
 import 'core/utils/auth_navigation_helper.dart';
 import 'data/models/user_model.dart';
+import 'data/services/notification_service.dart';
 import 'features/welcome/welcome_screen.dart';
 import 'features/auth/login_screen.dart';
 import 'features/auth/registration_screen.dart';
@@ -15,14 +16,18 @@ import 'features/senior/assistant/ai_assistant_screen.dart';
 import 'features/senior/profile/senior_settings_screen.dart';
 import 'features/senior/subscriptions/subscription_plans_screen.dart';
 import 'features/senior/subscriptions/subscription_management_screen.dart';
+import 'features/senior/health_records/health_records_screen.dart';
 import 'features/family/family_dashboard_screen.dart';
 import 'features/caregiver/caregiver_dashboard_screen.dart';
+import 'features/doctor/doctor_dashboard_screen.dart';
+import 'features/notifications/notifications_activity_screen.dart';
 import 'features/emergency/emergency_sos_screen.dart';
 
 export 'core/utils/auth_navigation_helper.dart' show AuthRouteGuard;
 
-void main() {
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await NotificationService().init();
   runApp(const ElderlySevaApp());
 }
 
@@ -69,10 +74,25 @@ final Map<String, _ProtectedRouteSpec> _protectedRoutes = {
     allowedRoles: const [UserRole.caregiver, UserRole.admin],
     loginHintRole: UserRole.caregiver,
   ),
+  '/doctor-dashboard': _ProtectedRouteSpec(
+    builder: (_) => const DoctorDashboardScreen(),
+    allowedRoles: const [UserRole.doctor, UserRole.admin],
+    loginHintRole: UserRole.doctor,
+  ),
   '/admin-dashboard': _ProtectedRouteSpec(
     builder: (_) => const AdminDashboardScreen(),
     allowedRoles: const [UserRole.admin],
     loginHintRole: UserRole.admin,
+  ),
+  '/health-records': _ProtectedRouteSpec(
+    builder: (_) => const HealthRecordsScreen(),
+    allowedRoles: const [UserRole.senior, UserRole.family, UserRole.admin],
+    loginHintRole: UserRole.senior,
+  ),
+  '/notifications': _ProtectedRouteSpec(
+    builder: (_) => const NotificationsActivityScreen(),
+    allowedRoles: const [UserRole.senior, UserRole.family, UserRole.caregiver, UserRole.doctor, UserRole.admin],
+    loginHintRole: UserRole.senior,
   ),
   '/settings': _ProtectedRouteSpec(
     builder: (_) => const SeniorSettingsScreen(),

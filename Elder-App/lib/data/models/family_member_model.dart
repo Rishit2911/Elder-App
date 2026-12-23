@@ -92,9 +92,16 @@ class SeniorProfileModel {
   final String oxygenLevel; // e.g. "98%"
   final int medicinesTakenToday;
   final int totalMedicinesToday;
+  final int missedMedicinesToday;
   final String nextAppointment;
+  final int currentSteps;
+  final int dailyStepsGoal;
+  final String nextCaregiverShift;
   final String assignedCaregiverName;
   final String assignedCaregiverPhone;
+  final String phoneNumber;
+  final String temperature;
+  final String vitalsRecordedAt;
   final List<String> recentActivities;
   final bool hasSharedHealthConsent;
 
@@ -111,14 +118,55 @@ class SeniorProfileModel {
     required this.bloodSugar,
     required this.heartRate,
     required this.oxygenLevel,
+    this.temperature = '--',
+    this.vitalsRecordedAt = '',
     required this.medicinesTakenToday,
     required this.totalMedicinesToday,
+    this.missedMedicinesToday = 0,
     required this.nextAppointment,
+    this.currentSteps = 0,
+    this.dailyStepsGoal = 10000,
+    this.nextCaregiverShift = 'None scheduled',
     required this.assignedCaregiverName,
     required this.assignedCaregiverPhone,
+    this.phoneNumber = '',
     this.recentActivities = const [],
     this.hasSharedHealthConsent = true,
   });
+
+  factory SeniorProfileModel.empty({
+    String id = '',
+    String name = 'No Linked Senior Yet',
+    String phoneNumber = '',
+  }) {
+    return SeniorProfileModel(
+      id: id,
+      name: name,
+      age: 0,
+      bloodGroup: '--',
+      photoAsset: 'assets/images/dadaji_profile.png',
+      currentMood: 'Awaiting Live Sync',
+      dailyWellbeingStatus: 'Pull to refresh live health status',
+      bloodPressure: '--',
+      bloodSugar: '--',
+      heartRate: '--',
+      oxygenLevel: '--',
+      temperature: '--',
+      vitalsRecordedAt: '',
+      medicinesTakenToday: 0,
+      totalMedicinesToday: 0,
+      missedMedicinesToday: 0,
+      nextAppointment: 'None scheduled',
+      currentSteps: 0,
+      dailyStepsGoal: 10000,
+      nextCaregiverShift: 'None scheduled',
+      assignedCaregiverName: 'Not assigned',
+      assignedCaregiverPhone: '--',
+      phoneNumber: phoneNumber,
+      recentActivities: const [],
+      hasSharedHealthConsent: true,
+    );
+  }
 
   SeniorProfileModel copyWith({
     String? id,
@@ -133,11 +181,18 @@ class SeniorProfileModel {
     String? bloodSugar,
     String? heartRate,
     String? oxygenLevel,
+    String? temperature,
+    String? vitalsRecordedAt,
     int? medicinesTakenToday,
     int? totalMedicinesToday,
+    int? missedMedicinesToday,
     String? nextAppointment,
+    int? currentSteps,
+    int? dailyStepsGoal,
+    String? nextCaregiverShift,
     String? assignedCaregiverName,
     String? assignedCaregiverPhone,
+    String? phoneNumber,
     List<String>? recentActivities,
     bool? hasSharedHealthConsent,
   }) {
@@ -154,11 +209,18 @@ class SeniorProfileModel {
       bloodSugar: bloodSugar ?? this.bloodSugar,
       heartRate: heartRate ?? this.heartRate,
       oxygenLevel: oxygenLevel ?? this.oxygenLevel,
+      temperature: temperature ?? this.temperature,
+      vitalsRecordedAt: vitalsRecordedAt ?? this.vitalsRecordedAt,
       medicinesTakenToday: medicinesTakenToday ?? this.medicinesTakenToday,
       totalMedicinesToday: totalMedicinesToday ?? this.totalMedicinesToday,
+      missedMedicinesToday: missedMedicinesToday ?? this.missedMedicinesToday,
       nextAppointment: nextAppointment ?? this.nextAppointment,
+      currentSteps: currentSteps ?? this.currentSteps,
+      dailyStepsGoal: dailyStepsGoal ?? this.dailyStepsGoal,
+      nextCaregiverShift: nextCaregiverShift ?? this.nextCaregiverShift,
       assignedCaregiverName: assignedCaregiverName ?? this.assignedCaregiverName,
       assignedCaregiverPhone: assignedCaregiverPhone ?? this.assignedCaregiverPhone,
+      phoneNumber: phoneNumber ?? this.phoneNumber,
       recentActivities: recentActivities ?? this.recentActivities,
       hasSharedHealthConsent: hasSharedHealthConsent ?? this.hasSharedHealthConsent,
     );

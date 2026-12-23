@@ -10,8 +10,8 @@ from app.core.permissions import require_roles
 from app.database.connection import get_db
 from app.models.caregivers import Booking, CaregiverVerificationDocument, MarketplaceDispute, Service
 from app.models.emergency import SOSEvent
-from app.models.users import CaregiverProfile, FamilyProfile, SeniorProfile, User
-from app.models.payments import Payment, Review, Subscription
+from app.models.users import CaregiverProfile, DoctorProfile, FamilyProfile, SeniorProfile, User
+from app.models.payments import AuditLog, Payment, Review, Subscription
 from app.schemas.caregivers import (
     AdminReviewDecision, BookingResponse, CaregiverPublicProfileResponse,
     DisputeResolveRequest, DisputeResponse, ReviewResponse, ServiceCreateRequest,
@@ -123,6 +123,41 @@ async def suspend_caregiver(
     return await caregiver_service.admin_update_caregiver_status(db, caregiver_id, current_user.id, "suspend", reason)
 
 
+@router.post("/caregivers/{caregiver_id}/reinstate", response_model=CaregiverPublicProfileResponse)
+async def reinstate_caregiver(
+    caregiver_id: uuid.UUID,
+    payload: Optional[AdminReviewDecision] = None,
+    current_user: User = Depends(require_roles(["admin"])),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Admin reinstates a previously suspended or rejected caregiver.
+    """
+    reason = payload.reason if payload else "Reinstated by administration"
+    return await caregiver_service.admin_update_caregiver_status(db, caregiver_id, current_user.id, "reinstate", reason)
+
+
+@router.get("/caregivers")
+async def admin_list_all_caregivers(
+    status_filter: Optional[str] = Query(None),
+    current_user: User = Depends(require_roles(["admin"])),
+    db: AsyncSession = Depends(get_db)
+):
+    """List all registered caregivers (for verification, suspension, or reinstatement)."""
+    stmt = select(CaregiverProfile).order_by(CaregiverProfile.created_at.desc())
+    if status_filter:
+        stmt = stmt.where(CaregiverProfile.verification_status == status_filter)
+    caregivers = list((await db.execute(stmt)).scalars().all())
+    return {
+        "success": True,
+        "count": len(caregivers),
+        "caregivers": [
+            CaregiverPublicProfileResponse.model_validate(cg).model_dump()
+            for cg in caregivers
+        ],
+    }
+
+
 @router.post("/caregivers/verification-documents/{doc_id}/review", response_model=VerificationDocumentResponse)
 async def review_single_document(
     doc_id: uuid.UUID,
@@ -140,16 +175,36 @@ async def review_single_document(
 # 2. SERVICE CATALOG ADMIN
 # ==============================================================================
 
+@router.get("/services", response_model=List[ServiceResponse])
+async def admin_list_services(
+    current_user: User = Depends(require_roles(["admin"])),
+    db: AsyncSession = Depends(get_db)
+):
+    """List all marketplace services for admin management."""
+    return await caregiver_service.list_services(db, category=None)
+
+
 @router.post("/services", response_model=ServiceResponse, status_code=status.HTTP_201_CREATED)
 async def admin_create_service(
     payload: ServiceCreateRequest,
-    current_user: dict = Depends(require_roles(["admin"])),
+    current_user: User = Depends(require_roles(["admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Admin creates a new service in the marketplace catalog.
     """
-    return await caregiver_service.create_service(db, payload)
+    svc = await caregiver_service.create_service(db, payload)
+    db.add(
+        AuditLog(
+            actor_user_id=current_user.id,
+            target_entity_type="service",
+            target_entity_id=svc.id,
+            action="ADMIN_CREATE_SERVICE",
+            details_json={"title": svc.title, "category": svc.category},
+        )
+    )
+    await db.commit()
+    return svc
 
 
 # ==============================================================================
@@ -175,13 +230,26 @@ async def admin_list_all_bookings(
     offset = (page - 1) * limit
     paged = query.offset(offset).limit(limit)
     bookings = list((await db.execute(paged)).scalars().all())
+    service_ids = list({b.service_id for b in bookings if getattr(b, "service_id", None)})
+    svc_map = {}
+    if service_ids:
+        svcs = (await db.execute(select(Service).where(Service.id.in_(service_ids)))).scalars().all()
+        svc_map = {s.id: s.title for s in svcs}
+
+    enriched = []
+    for b in bookings:
+        item = BookingResponse.model_validate(b).model_dump()
+        svc_title = svc_map.get(getattr(b, "service_id", None), "Caregiving Service")
+        item["service_title"] = svc_title
+        item["service_name"] = svc_title
+        enriched.append(item)
 
     return {
         "success": True,
         "page": page,
         "limit": limit,
-        "count": len(bookings),
-        "bookings": bookings
+        "count": len(enriched),
+        "bookings": enriched
     }
 
 
@@ -235,43 +303,95 @@ async def admin_moderate_review(
 # 6. DOCTOR DIRECTORY ADMIN
 # ==============================================================================
 
+@router.get("/doctors")
+async def admin_list_doctors(
+    verified_only: Optional[bool] = Query(None),
+    current_user: User = Depends(require_roles(["admin"])),
+    db: AsyncSession = Depends(get_db)
+):
+    """Admin lists all doctors including pending verification and inactive profiles."""
+    stmt = select(DoctorProfile).order_by(DoctorProfile.created_at.desc())
+    if verified_only is not None:
+        stmt = stmt.where(DoctorProfile.is_verified == verified_only)
+    doctors = list((await db.execute(stmt)).scalars().all())
+    return {
+        "success": True,
+        "count": len(doctors),
+        "doctors": [
+            DoctorDirectoryResponse.model_validate(d).model_dump()
+            for d in doctors
+        ],
+    }
+
+
 @router.post("/doctors", response_model=DoctorDirectoryResponse, status_code=status.HTTP_201_CREATED)
 async def admin_create_or_update_doctor(
     payload: DoctorAdminCreateRequest,
     doctor_id: Optional[uuid.UUID] = Query(None),
-    current_user: dict = Depends(require_roles(["admin"])),
+    current_user: User = Depends(require_roles(["admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Admin creates or updates a verified doctor directory entry with contact telephone and clinic hours.
     """
-    return await doctor_directory_service.admin_create_or_update_doctor(db, payload, doctor_id)
+    doc = await doctor_directory_service.admin_create_or_update_doctor(db, payload, doctor_id)
+    db.add(
+        AuditLog(
+            actor_user_id=current_user.id,
+            target_entity_type="doctor_profile",
+            target_entity_id=doc.id,
+            action="ADMIN_UPSERT_DOCTOR",
+            details_json={"full_name": doc.full_name, "specialization": doc.specialization},
+        )
+    )
+    await db.commit()
+    return doc
 
 
 @router.post("/doctors/{doctor_id}/verify", response_model=DoctorDirectoryResponse)
 async def admin_verify_doctor(
     doctor_id: uuid.UUID,
     is_verified: bool = Query(True),
-    current_user: dict = Depends(require_roles(["admin"])),
+    current_user: User = Depends(require_roles(["admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Admin verifies or unverifies a doctor directory entry.
     """
-    return await doctor_directory_service.admin_toggle_doctor_verification(db, doctor_id, is_verified)
+    doc = await doctor_directory_service.admin_toggle_doctor_verification(db, doctor_id, is_verified)
+    db.add(
+        AuditLog(
+            actor_user_id=current_user.id,
+            target_entity_type="doctor_profile",
+            target_entity_id=doc.id,
+            action="ADMIN_VERIFY_DOCTOR" if is_verified else "ADMIN_UNVERIFY_DOCTOR",
+        )
+    )
+    await db.commit()
+    return doc
 
 
 @router.post("/doctors/{doctor_id}/toggle-active", response_model=DoctorDirectoryResponse)
 async def admin_toggle_doctor_active(
     doctor_id: uuid.UUID,
     is_active: bool = Query(...),
-    current_user: dict = Depends(require_roles(["admin"])),
+    current_user: User = Depends(require_roles(["admin"])),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Admin activates or deactivates a doctor directory profile.
     """
-    return await doctor_directory_service.admin_toggle_doctor_active(db, doctor_id, is_active)
+    doc = await doctor_directory_service.admin_toggle_doctor_active(db, doctor_id, is_active)
+    db.add(
+        AuditLog(
+            actor_user_id=current_user.id,
+            target_entity_type="doctor_profile",
+            target_entity_id=doc.id,
+            action="ADMIN_ACTIVATE_DOCTOR" if is_active else "ADMIN_DEACTIVATE_DOCTOR",
+        )
+    )
+    await db.commit()
+    return doc
 
 
 # ==============================================================================
@@ -446,3 +566,30 @@ async def admin_list_users(
         })
 
     return {"success": True, "page": page, "limit": limit, "count": len(items), "users": items}
+
+
+@router.post("/users/{user_id}/toggle-active")
+async def admin_toggle_user_active(
+    user_id: uuid.UUID,
+    is_active: bool = Query(...),
+    current_user: User = Depends(require_roles(["admin"])),
+    db: AsyncSession = Depends(get_db)
+):
+    """Admin activates or deactivates a user account with audit logging."""
+    if user_id == current_user.id and not is_active:
+        raise HTTPException(status_code=400, detail="Administrators cannot deactivate their own active session.")
+    target_user = (await db.execute(select(User).where(User.id == user_id))).scalars().first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    target_user.is_active = bool(is_active)
+    db.add(
+        AuditLog(
+            actor_user_id=current_user.id,
+            target_entity_type="user",
+            target_entity_id=target_user.id,
+            action="ADMIN_ACTIVATE_USER" if is_active else "ADMIN_DEACTIVATE_USER",
+            details_json={"role": target_user.role},
+        )
+    )
+    await db.commit()
+    return {"success": True, "id": str(target_user.id), "is_active": target_user.is_active}

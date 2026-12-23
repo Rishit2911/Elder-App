@@ -98,6 +98,33 @@ class CaregiverRegisterRequest(BaseModel):
         return clean
 
 
+class DoctorRegisterRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    full_name: str = Field(..., alias="fullName", min_length=2, max_length=150)
+    email: Optional[EmailStr] = None
+    phone_number: str = Field(..., alias="phoneNumber")
+    password: str = Field(..., min_length=6)
+    specialization: str = Field("Geriatrics", alias="specialization")
+    medical_license_number: str = Field(..., alias="medicalLicenseNumber", min_length=3, max_length=100)
+    qualifications: str = Field("MBBS", alias="qualifications")
+    hospital_affiliation: Optional[str] = Field(None, alias="hospitalAffiliation")
+    consultation_fee: float = Field(500.0, alias="consultationFee", ge=0)
+    clinic_address: Optional[str] = Field(None, alias="clinicAddress")
+    clinic_city: Optional[str] = Field("Delhi NCR", alias="clinicCity")
+    clinic_locality: Optional[str] = Field(None, alias="clinicLocality")
+    available_days: Optional[str] = Field("Mon,Tue,Wed,Thu,Fri", alias="availableDays")
+    available_hours: Optional[str] = Field("09:00 - 13:00, 17:00 - 19:00", alias="availableHours")
+
+    @field_validator("phone_number")
+    @classmethod
+    def normalize_phone(cls, v: str) -> str:
+        clean = re.sub(r"[^\d+]", "", v)
+        if len(clean) < 7:
+            raise ValueError("Invalid phone number format")
+        return clean
+
+
 class LoginRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -146,3 +173,30 @@ class ConsentCreateRequest(BaseModel):
     consent_type: str = Field(..., alias="consentType")  # biometric_face_auth, health_data_sharing
     consent_version: str = Field("1.0", alias="consentVersion")
     is_granted: bool = Field(True, alias="isGranted")
+
+
+class ForgotPasswordRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    identifier: str = Field(..., alias="emailOrPhone", min_length=3, max_length=255)
+
+
+def _validate_password_complexity(value: str) -> str:
+    if len(value) < 8:
+        raise ValueError("Password must be at least 8 characters long")
+    if not re.search(r"[A-Za-z]", value) or not re.search(r"\d", value):
+        raise ValueError("Password must contain at least one letter and one digit")
+    return value
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    identifier: str = Field(..., alias="emailOrPhone", min_length=3, max_length=255)
+    reset_token: str = Field(..., alias="resetToken", min_length=6, max_length=128)
+    new_password: str = Field(..., alias="newPassword", min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def check_reset_password_strength(cls, v: str) -> str:
+        return _validate_password_complexity(v)

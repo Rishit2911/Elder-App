@@ -53,7 +53,8 @@ async def get_current_user(
         .options(
             selectinload(User.senior_profile),
             selectinload(User.family_profile),
-            selectinload(User.caregiver_profile)
+            selectinload(User.caregiver_profile),
+            selectinload(User.doctor_profile)
         )
     )
     user = (await db.execute(stmt)).scalars().first()

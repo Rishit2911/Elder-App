@@ -148,24 +148,26 @@ class MedicalDocumentParserService:
             except Exception as e:
                 print(f"[PARSER WARNING] PDF text extraction error: {e}")
 
-        # 4. Parse fields
-        parsed_date = self._extract_date(extracted_text)
-        doctor_name = self._extract_doctor(extracted_text)
+        # 4. Parse fields honestly without fabricating clinic or diagnosis defaults
+        has_extracted_text = bool(extracted_text and extracted_text.strip())
+        parsed_date = self._extract_date(extracted_text) if has_extracted_text else date.today()
+        doctor_name = self._extract_doctor(extracted_text) if has_extracted_text else None
         bullet_points = self._extract_bullet_points(extracted_text, is_pdf, original_filename)
 
         # Determine readable title
         if is_pdf:
             title = "Doctor Medical Report" if "report" in original_filename.lower() or "test" in original_filename.lower() else "Doctor Prescription"
         else:
-            title = "Scanned Prescription Slip"
+            title = "Scanned Prescription Image"
 
         return {
             "title": title,
             "record_type": record_type,
             "document_date": parsed_date,
-            "doctor_or_hospital": doctor_name or "Verified Medical Clinic",
-            "diagnosis": "Routine Consultation & Care",
+            "doctor_or_hospital": doctor_name,
+            "diagnosis": None,
             "key_points": bullet_points,
+            "parse_status": "parsed" if has_extracted_text else "ocr_unavailable",
             "file_path": file_relative_url,
             "file_mime_type": detected_mime,
             "file_size_bytes": file_size,
@@ -299,13 +301,12 @@ class MedicalDocumentParserService:
                     if len(cleaned) > 5 and len(cleaned) < 90:
                         bullets.append(f"Advice: {cleaned}")
 
-        # Fallback if text is empty (scanned photo without text layer)
+        # Honest note if text layer is unavailable (e.g. image upload without OCR)
         if not bullets:
             now_str = date.today().strftime("%d %b %Y")
             bullets = [
-                f"Medical document uploaded on {now_str}",
-                "Document scanned & archived in personal health vault",
-                "Original document available for doctor inspection",
+                f"Document archived in encrypted vault on {now_str}",
+                "Automatic text/OCR extraction was unavailable for this file",
             ]
 
         return bullets[:7]  # Clean points for senior readability

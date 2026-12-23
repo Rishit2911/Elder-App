@@ -2,8 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../core/utils/external_action_helper.dart';
+import '../../core/utils/location_discovery_helper.dart';
 import '../../data/models/sos_contact_model.dart';
+import '../../data/services/audio_service.dart';
 import '../../data/services/health_api_service.dart';
+import '../../data/services/notification_service.dart';
+import 'services/fall_detection_service.dart';
+import 'widgets/fall_detection_overlay.dart';
 
 class EmergencySosScreen extends StatefulWidget {
   final HealthApiService? apiService;
@@ -21,6 +27,7 @@ class EmergencySosScreen extends StatefulWidget {
 
 class _EmergencySosScreenState extends State<EmergencySosScreen> {
   late final HealthApiService _apiService;
+  late final FallDetectionService _fallDetectionService;
 
   List<SOSContactModel> _contacts = [];
   List<Map<String, dynamic>> _sosHistory = [];
@@ -33,11 +40,90 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
   String? _locationError;
   bool _isLocating = false;
 
+  // Fall detection overlay state
+  bool _isFallOverlayVisible = false;
+  int _fallCountdownSeconds = 10;
+  FallEvent? _pendingFallEvent;
+
   @override
   void initState() {
     super.initState();
     _apiService = widget.apiService ?? HealthApiService();
+    _setupFallDetection();
+    _fallDetectionService.startFallDetection();
     _loadData();
+  }
+
+  void _setupFallDetection() {
+    _fallDetectionService = FallDetectionService(
+      onFallDetected: _handleFallDetected,
+      onFallResolved: _handleFallResolved,
+    );
+  }
+
+  void _handleFallDetected(FallEvent event) {
+    if (!mounted) return;
+
+    if (event.status == FallStatus.potential) {
+      setState(() {
+        _isFallOverlayVisible = true;
+        _fallCountdownSeconds = 10;
+        _pendingFallEvent = event;
+      });
+      _startFallCountdownTimer();
+    } else if (event.status == FallStatus.detected) {
+      _triggerEmergencyDispatch();
+    } else if (event.status == FallStatus.falseAlarm) {
+      setState(() {
+        _isFallOverlayVisible = false;
+        _pendingFallEvent = null;
+      });
+    }
+  }
+
+  void _handleFallResolved() {
+    if (!mounted) return;
+    setState(() {
+      _isFallOverlayVisible = false;
+      _pendingFallEvent = null;
+    });
+  }
+
+  void _startFallCountdownTimer() {
+    Future.doWhile(() async {
+      await Future.delayed(const Duration(seconds: 1));
+      if (!mounted) return false;
+      setState(() {
+        if (_fallCountdownSeconds > 0) {
+          _fallCountdownSeconds--;
+        }
+      });
+      return _fallCountdownSeconds > 0;
+    }).then((_) {
+      if (mounted && _isFallOverlayVisible && _pendingFallEvent != null) {
+        _confirmFallSOS();
+      }
+    });
+  }
+
+  void _cancelFallSOS() {
+    _fallDetectionService.resolveFall();
+    setState(() {
+      _isFallOverlayVisible = false;
+      _pendingFallEvent = null;
+    });
+  }
+
+  void _confirmFallSOS() {
+    _cancelFallSOS();
+    _triggerEmergencyDispatch();
+  }
+
+  @override
+  void dispose() {
+    _fallDetectionService.dispose();
+    AudioService().stopSound();
+    super.dispose();
   }
 
   Future<Position?> _resolveLiveLocation() async {
@@ -64,7 +150,9 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
       if (!serviceEnabled) {
         if (mounted) {
           setState(() {
-            _locationError = 'GPS is disabled. Please enable Location Services to share your live coordinates.';
+            _locationError = LocationDiscoveryHelper.isInsecureWebOrigin
+                ? 'Safari blocks live GPS on http:// links. Open the https:// link (or mobile app) for live SOS GPS.'
+                : 'GPS is disabled. Please enable Location Services to share your live coordinates.';
             _isLocating = false;
           });
         }
@@ -79,9 +167,14 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
           permission == LocationPermission.deniedForever) {
         if (mounted) {
           setState(() {
-            _locationError = permission == LocationPermission.deniedForever
-                ? 'Location permission permanently denied. Please enable it in device settings.'
-                : 'Location permission denied. Please grant location access for SOS.';
+            if (LocationDiscoveryHelper.isInsecureWebOrigin) {
+              _locationError =
+                  'Safari blocks live GPS on http:// links. Open over https://192.168.1.12:8080 (or mobile app) to allow SOS GPS.';
+            } else {
+              _locationError = permission == LocationPermission.deniedForever
+                  ? 'Location permission permanently denied. Please enable it in device settings.'
+                  : 'Location permission denied. Please grant location access for SOS.';
+            }
             _isLocating = false;
           });
         }
@@ -115,10 +208,18 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
     try {
       final contacts = await _apiService.fetchEmergencyContacts();
       final history = await _apiService.fetchSOSHistory().catchError((_) => <Map<String, dynamic>>[]);
+      final activeEvent = history.cast<Map<String, dynamic>?>().firstWhere(
+            (e) => e?['status']?.toString() == 'active',
+            orElse: () => null,
+          );
       if (mounted) {
         setState(() {
           _contacts = contacts;
           _sosHistory = history;
+          if (activeEvent != null) {
+            isAlertDispatched = true;
+            _activeSosEventId = activeEvent['id']?.toString();
+          }
           _isLoading = false;
         });
       }
@@ -166,6 +267,17 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
         _isLoading = false;
       });
 
+      // Play SOS alert sound
+      await AudioService().playAlertSound('assets/audio/alert.wav');
+
+      // Show pop-up notification like WhatsApp
+      await NotificationService().showNotification(
+        id: 999,
+        title: '🚨 EMERGENCY SOS DISPATCHED',
+        body: 'Emergency alert sent to $_alertedContactsCount contacts with your GPS location. Help is on the way!',
+        payload: 'sos_dispatched',
+      );
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -191,6 +303,11 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
   Future<void> _resolveActiveSOS() async {
     if (_activeSosEventId == null) {
       setState(() => isAlertDispatched = false);
+      // Also stop siren if it was active
+      if (isSirenActive) {
+        await AudioService().stopSound();
+        setState(() => isSirenActive = false);
+      }
       return;
     }
 
@@ -202,14 +319,111 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
         _activeSosEventId = null;
         _sosHistory = history;
       });
+      // Stop siren sound if active
+      if (isSirenActive) {
+        await AudioService().stopSound();
+        setState(() => isSirenActive = false);
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Emergency incident marked as resolved.'), backgroundColor: AppColors.mintGreen),
         );
       }
     } catch (e) {
-      setState(() => isAlertDispatched = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not resolve SOS: ${e.toString().replaceFirst('Exception: ', '')}'),
+            backgroundColor: AppColors.coralRed,
+          ),
+        );
+      }
     }
+  }
+
+  void _showEditContactDialog(SOSContactModel contact) {
+    final nameCtrl = TextEditingController(text: contact.name);
+    final phoneCtrl = TextEditingController(text: contact.phoneNumber);
+    final relCtrl = TextEditingController(text: contact.role);
+    int selectedPriority = contact.isPrimary ? 1 : 2;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text('Edit Emergency Contact', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(labelText: 'Contact Name *'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(labelText: 'Phone Number *'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: relCtrl,
+                  decoration: const InputDecoration(labelText: 'Relationship'),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  initialValue: selectedPriority,
+                  decoration: const InputDecoration(labelText: 'Priority'),
+                  items: const [
+                    DropdownMenuItem(value: 1, child: Text('Primary (1)')),
+                    DropdownMenuItem(value: 2, child: Text('Secondary (2)')),
+                    DropdownMenuItem(value: 3, child: Text('Backup (3)')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setModalState(() => selectedPriority = v);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primaryBlue),
+              onPressed: () async {
+                if (nameCtrl.text.trim().isEmpty || phoneCtrl.text.trim().isEmpty) return;
+                Navigator.pop(ctx);
+                try {
+                  final updated = await _apiService.updateEmergencyContact(
+                    contactId: contact.id,
+                    name: nameCtrl.text.trim(),
+                    phone: phoneCtrl.text.trim(),
+                    relationship: relCtrl.text.trim().isEmpty ? 'Family' : relCtrl.text.trim(),
+                    priority: selectedPriority,
+                  );
+                  if (!mounted) return;
+                  setState(() {
+                    final idx = _contacts.indexWhere((c) => c.id == contact.id);
+                    if (idx != -1) _contacts[idx] = updated;
+                  });
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Emergency contact updated.'), backgroundColor: AppColors.mintGreen),
+                  );
+                } catch (e) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Update failed: $e'), backgroundColor: AppColors.coralRed),
+                  );
+                }
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _showAddContactDialog() {
@@ -252,7 +466,7 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
-                  value: selectedRel,
+                  initialValue: selectedRel,
                   decoration: const InputDecoration(labelText: 'Relationship'),
                   items: const [
                     DropdownMenuItem(value: 'Family Member', child: Text('Family Member')),
@@ -393,13 +607,12 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
               backgroundColor: AppColors.coralRed,
               foregroundColor: Colors.white,
             ),
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Calling ${contact.name} (${contact.phoneNumber})...'),
-                  backgroundColor: AppColors.coralRed,
-                ),
+              await ExternalActionHelper.launchPhoneCall(
+                context,
+                contact.phoneNumber,
+                contactName: contact.name,
               );
             },
             child: const Text('Call Now'),
@@ -411,39 +624,41 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFFFF5F5),
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: const Text(
-          'Emergency Assistance',
-          style: TextStyle(
-            color: AppColors.coralRed,
-            fontWeight: FontWeight.w900,
-            fontSize: 22,
+    return Stack(
+      children: [
+        Scaffold(
+          backgroundColor: const Color(0xFFFFF5F5),
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back_ios_new_rounded),
+              onPressed: () => Navigator.pop(context),
+            ),
+            title: const Text(
+              'Emergency Assistance',
+              style: TextStyle(
+                color: AppColors.coralRed,
+                fontWeight: FontWeight.w900,
+                fontSize: 22,
+              ),
+            ),
+            actions: [
+              IconButton(
+                tooltip: 'Add Emergency Contact',
+                icon: const Icon(Icons.person_add_alt_1_rounded, color: AppColors.coralRed, size: 26),
+                onPressed: _showAddContactDialog,
+              ),
+            ],
           ),
-        ),
-        actions: [
-          IconButton(
-            tooltip: 'Add Emergency Contact',
-            icon: const Icon(Icons.person_add_alt_1_rounded, color: AppColors.coralRed, size: 26),
-            onPressed: _showAddContactDialog,
-          ),
-        ],
-      ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator(color: AppColors.coralRed))
-          : RefreshIndicator(
-              onRefresh: _loadData,
-              child: SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                child: Column(
-                  children: [
+          body: _isLoading
+              ? const Center(child: CircularProgressIndicator(color: AppColors.coralRed))
+              : RefreshIndicator(
+                  onRefresh: _loadData,
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                    child: Column(
+                      children: [
                     // Prominent Circular SOS Hero Banner
                     Container(
                       width: double.infinity,
@@ -451,10 +666,10 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(26),
-                        border: Border.all(color: AppColors.coralRed.withOpacity(0.3), width: 1.5),
+                        border: Border.all(color: AppColors.coralRed.withValues(alpha:0.3), width: 1.5),
                         boxShadow: [
                           BoxShadow(
-                            color: AppColors.coralRed.withOpacity(0.12),
+                            color: AppColors.coralRed.withValues(alpha:0.12),
                             blurRadius: 18,
                             offset: const Offset(0, 6),
                           ),
@@ -473,7 +688,7 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                                 color: AppColors.coralRed,
                                 boxShadow: [
                                   BoxShadow(
-                                    color: AppColors.coralRed.withOpacity(0.45),
+                                    color: AppColors.coralRed.withValues(alpha:0.45),
                                     blurRadius: 22,
                                     spreadRadius: 6,
                                   ),
@@ -506,7 +721,7 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                           ),
                           const SizedBox(height: 6),
                           const Text(
-                            'Instant SMS, Push Notifications, and GPS Coordinates sent to registered contacts.',
+                            'Push Notifications (when configured) and GPS Coordinates sent to registered contacts.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 13,
@@ -655,7 +870,7 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                             borderRadius: BorderRadius.circular(18),
                             border: Border.all(
                               color: contact.isPrimary
-                                  ? AppColors.coralRed.withOpacity(0.5)
+                                  ? AppColors.coralRed.withValues(alpha:0.5)
                                   : AppColors.cardBorder,
                               width: contact.isPrimary ? 1.5 : 1.0,
                             ),
@@ -703,6 +918,11 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                                   label: const Text('Call', style: TextStyle(fontWeight: FontWeight.w700)),
                                 ),
                                 IconButton(
+                                  icon: const Icon(Icons.edit_outlined, color: AppColors.primaryBlue, size: 20),
+                                  tooltip: 'Edit Contact',
+                                  onPressed: () => _showEditContactDialog(contact),
+                                ),
+                                IconButton(
                                   icon: const Icon(Icons.delete_outline_rounded, color: Colors.grey, size: 20),
                                   tooltip: 'Delete Contact',
                                   onPressed: () => _deleteContact(contact),
@@ -740,7 +960,7 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const Text(
-                                  'Audible Room Siren',
+                                  'Visual Room Beacon (Device Flash/Alert)',
                                   style: TextStyle(
                                     fontSize: 15,
                                     fontWeight: FontWeight.w800,
@@ -749,8 +969,8 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                                 ),
                                 Text(
                                   isSirenActive
-                                      ? 'Alarm is sounding loudly!'
-                                      : 'Plays loud sound to alert people in home',
+                                      ? 'High-visibility SOS beacon banner active on screen'
+                                      : 'Shows high-contrast visual SOS banner while active (no hardware siren)',
                                   style: AppTextStyles.bodySmall,
                                 ),
                               ],
@@ -759,10 +979,17 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                           Switch(
                             value: isSirenActive,
                             activeThumbColor: AppColors.coralRed,
-                            onChanged: (val) {
+                            onChanged: (val) async {
                               setState(() {
                                 isSirenActive = val;
                               });
+                              if (val) {
+                                // Play continuous alert sound when siren is activated
+                                await AudioService().playAlertSound('assets/audio/alert.wav');
+                              } else {
+                                // Stop sound when siren is deactivated
+                                await AudioService().stopSound();
+                              }
                             },
                           ),
                         ],
@@ -794,7 +1021,7 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                             color: Colors.white,
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
-                              color: isAct ? AppColors.coralRed.withOpacity(0.5) : AppColors.cardBorder,
+                              color: isAct ? AppColors.coralRed.withValues(alpha:0.5) : AppColors.cardBorder,
                             ),
                           ),
                           child: Row(
@@ -840,6 +1067,15 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                 ),
               ),
             ),
+        ),
+        // Fall Detection Overlay
+        if (_isFallOverlayVisible)
+          FallDetectionOverlay(
+            countdownSeconds: _fallCountdownSeconds,
+            onCancelSOS: _cancelFallSOS,
+            onConfirmSOS: _confirmFallSOS,
+          ),
+      ],
     );
   }
 }

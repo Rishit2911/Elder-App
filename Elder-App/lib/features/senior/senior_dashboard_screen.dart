@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/voice_navigation_helper.dart';
 import '../../core/widgets/circular_sos_button.dart';
 import 'tabs/home_tab.dart';
 import 'tabs/reminders_tab.dart';
@@ -68,6 +69,13 @@ class _SeniorDashboardScreenState extends State<SeniorDashboardScreen> {
                 children: pages,
               ),
             ),
+          ),
+
+          // App-wide Voice Navigation & RAM Command trigger
+          Positioned(
+            left: 18,
+            bottom: 88,
+            child: VoiceCommandButton(onSelectSeniorTab: _onTabTapped),
           ),
 
           // REQUIREMENT 7: Consistent circular floating SOS button across tabs!

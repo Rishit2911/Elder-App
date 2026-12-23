@@ -40,8 +40,10 @@ class FamilyLinkItem(BaseModel):
     id: UUID
     senior_id: UUID = Field(..., alias="seniorId")
     senior_name: str = Field(..., alias="seniorName")
+    senior_phone: Optional[str] = Field(None, alias="seniorPhone")
     family_user_id: UUID = Field(..., alias="familyUserId")
     family_name: str = Field(..., alias="familyName")
+    family_phone: Optional[str] = Field(None, alias="familyPhone")
     relationship: str
     status: str
     is_emergency_contact: bool = Field(..., alias="isEmergencyContact")

@@ -12,7 +12,7 @@ class PickedDocument {
 Future<PickedDocument?> pickMedicalDocument() async {
   final completer = Completer<PickedDocument?>();
   final uploadInput = html.FileUploadInputElement()
-    ..accept = '.pdf,application/pdf,image/png,image/jpeg,image/jpg'
+    ..accept = '.pdf,application/pdf,image/png,image/jpeg,image/jpg,image/webp'
     ..style.display = 'none';
 
   html.document.body?.children.add(uploadInput);

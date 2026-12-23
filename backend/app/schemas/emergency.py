@@ -21,6 +21,9 @@ class SOSEventResponse(BaseModel):
     status: str
     triggered_at: datetime
     notified_contacts_count: int
+    notification_mode: Optional[str] = None
+    fcm_sent_count: int = 0
+    sms_supported: bool = False
     message: str
 
 

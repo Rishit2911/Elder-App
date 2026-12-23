@@ -8,6 +8,7 @@ class PaymentSuccessScreen extends StatelessWidget {
   final double amountPaid;
   final String orderId;
   final String paymentId;
+  final String gatewayName;
   final String? verificationNote;
 
   const PaymentSuccessScreen({
@@ -16,6 +17,7 @@ class PaymentSuccessScreen extends StatelessWidget {
     required this.amountPaid,
     required this.orderId,
     required this.paymentId,
+    this.gatewayName = 'Razorpay',
     this.verificationNote,
   });
 
@@ -95,11 +97,13 @@ class PaymentSuccessScreen extends StatelessWidget {
                 ),
                 child: Column(
                   children: [
-                    _buildReceiptRow('Amount Paid', '₹${amountPaid.toInt()} (INR)', isHighlight: true),
+                    _buildReceiptRow('Amount Paid', '₹${amountPaid.toStringAsFixed(2)} (INR)', isHighlight: true),
                     const Divider(height: 20, color: AppColors.divider),
                     _buildReceiptRow('Plan Activated', planName),
                     const Divider(height: 20, color: AppColors.divider),
-                    _buildReceiptRow('Razorpay Order ID', orderId),
+                    _buildReceiptRow('Payment Gateway', gatewayName),
+                    const Divider(height: 20, color: AppColors.divider),
+                    _buildReceiptRow('$gatewayName Order ID', orderId),
                     const Divider(height: 20, color: AppColors.divider),
                     _buildReceiptRow('Payment Reference', paymentId),
                     const Divider(height: 20, color: AppColors.divider),

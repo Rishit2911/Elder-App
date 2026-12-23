@@ -2,35 +2,57 @@ import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../core/utils/auth_navigation_helper.dart';
+import '../../core/utils/document_picker_helper.dart';
+import '../../core/utils/voice_navigation_helper.dart';
 import '../../core/widgets/circular_sos_button.dart';
 import '../../data/models/caregiver_model.dart';
 import '../../data/models/user_model.dart';
 import '../../data/services/api_service.dart';
 import '../../data/services/auth_api_service.dart';
+import '../../data/services/health_api_service.dart';
 import 'visit_detail_screen.dart';
+import '../senior/walking_history_screen.dart';
 
 class CaregiverDashboardScreen extends StatefulWidget {
-  const CaregiverDashboardScreen({super.key});
+  final ApiService? apiService;
+
+  const CaregiverDashboardScreen({super.key, this.apiService});
 
   @override
   State<CaregiverDashboardScreen> createState() => _CaregiverDashboardScreenState();
 }
 
 class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
-  final ApiService _api = ApiService();
+  late final ApiService _api;
+  late final HealthApiService _healthApi;
   final AuthApiService _auth = AuthApiService();
 
   Map<String, dynamic>? _profileData;
   List<Map<String, dynamic>> _rawBookings = [];
-  List<dynamic> _availabilitySlots = [];
+  List<Map<String, dynamic>> _availabilitySlots = [];
+  List<Map<String, dynamic>> _verificationDocs = [];
   bool _isOnDuty = true;
   bool _isLoading = true;
   String? _errorMessage;
   String _selectedTab = 'active'; // active, pending, history
+  int _activeSeniorSteps = 0;
+  int _activeSeniorGoal = 8000;
+  String _activeSeniorId = '';
+
+  static const Map<int, String> _dayNames = {
+    1: 'Monday',
+    2: 'Tuesday',
+    3: 'Wednesday',
+    4: 'Thursday',
+    5: 'Friday',
+    6: 'Saturday',
+    7: 'Sunday',
+  };
 
   @override
   void initState() {
     super.initState();
+    _api = widget.apiService ?? ApiService();
     _loadCaregiverPortal();
   }
 
@@ -43,9 +65,17 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
     try {
       final profile = await _api.getMyCaregiverProfile();
       final bookingsRes = await _api.getMyCaregiverBookings();
-      List<dynamic> slots = [];
+
+      List<Map<String, dynamic>> slots = [];
       try {
-        slots = await _api.getMyCaregiverAvailability();
+        final rawSlots = await _api.getMyCaregiverAvailability();
+        slots = rawSlots.whereType<Map<String, dynamic>>().toList();
+      } catch (_) {}
+
+      List<Map<String, dynamic>> docs = [];
+      try {
+        final rawDocs = await _api.getMyCaregiverVerificationDocuments();
+        docs = rawDocs.whereType<Map<String, dynamic>>().toList();
       } catch (_) {}
 
       final list = (bookingsRes['bookings'] as List?)
@@ -59,6 +89,7 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
         _isOnDuty = profile['is_available_for_hire'] == true;
         _rawBookings = list;
         _availabilitySlots = slots;
+        _verificationDocs = docs;
         _isLoading = false;
       });
     } on SessionExpiredException {
@@ -96,6 +127,319 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _showEditProfileDialog() async {
+    final rateCtrl = TextEditingController(text: '${_profileData?['hourly_rate'] ?? ''}');
+    final bioCtrl = TextEditingController(text: _profileData?['bio']?.toString() ?? '');
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Update Caregiver Profile', style: TextStyle(fontWeight: FontWeight.w800)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: rateCtrl,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Hourly Rate (INR)'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: bioCtrl,
+              maxLines: 3,
+              decoration: const InputDecoration(labelText: 'Experience Bio'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              try {
+                await _api.updateMyCaregiverProfile(
+                  hourlyRate: double.tryParse(rateCtrl.text.trim()),
+                  bio: bioCtrl.text.trim().isNotEmpty ? bioCtrl.text.trim() : null,
+                );
+                await _loadCaregiverPortal();
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Caregiver profile updated.'), backgroundColor: AppColors.mintGreen),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+                );
+              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showAvailabilitySlotDialog({Map<String, dynamic>? existing}) async {
+    int selectedDay = (existing?['day_of_week'] as num?)?.toInt() ?? 1;
+    final startCtrl = TextEditingController(
+      text: (existing?['start_time']?.toString() ?? '09:00:00').substring(0, 5),
+    );
+    final endCtrl = TextEditingController(
+      text: (existing?['end_time']?.toString() ?? '13:00:00').substring(0, 5),
+    );
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Text(
+            existing == null ? 'Add Availability Slot' : 'Edit Availability Slot',
+            style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<int>(
+                initialValue: selectedDay,
+                decoration: const InputDecoration(labelText: 'Day of Week'),
+                items: _dayNames.entries
+                    .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
+                    .toList(),
+                onChanged: (v) => setModalState(() => selectedDay = v ?? 1),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: startCtrl,
+                decoration: const InputDecoration(labelText: 'Start Time (HH:MM)', hintText: '09:00'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: endCtrl,
+                decoration: const InputDecoration(labelText: 'End Time (HH:MM)', hintText: '13:00'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () async {
+                final startVal = startCtrl.text.trim();
+                final endVal = endCtrl.text.trim();
+                final timePattern = RegExp(r'^\d{2}:\d{2}(:\d{2})?$');
+                if (!timePattern.hasMatch(startVal) || !timePattern.hasMatch(endVal)) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Use HH:MM format (e.g., 09:00 and 13:00).'),
+                      backgroundColor: AppColors.coralRed,
+                    ),
+                  );
+                  return;
+                }
+                final normalizedStart = startVal.length == 5 ? '$startVal:00' : startVal;
+                final normalizedEnd = endVal.length == 5 ? '$endVal:00' : endVal;
+                Navigator.pop(ctx);
+                try {
+                  if (existing == null) {
+                    await _api.addCaregiverAvailabilitySlot(
+                      dayOfWeek: selectedDay,
+                      startTime: normalizedStart,
+                      endTime: normalizedEnd,
+                    );
+                  } else {
+                    await _api.updateCaregiverAvailabilitySlot(
+                      existing['id'].toString(),
+                      dayOfWeek: selectedDay,
+                      startTime: normalizedStart,
+                      endTime: normalizedEnd,
+                    );
+                  }
+                  await _loadCaregiverPortal();
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Availability slot saved.'), backgroundColor: AppColors.mintGreen),
+                  );
+                } catch (e) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+                  );
+                }
+              },
+              child: const Text('Save Slot'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _deleteAvailabilitySlot(String slotId) async {
+    try {
+      await _api.deleteCaregiverAvailabilitySlot(slotId);
+      await _loadCaregiverPortal();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Availability slot removed.'), backgroundColor: AppColors.navy),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+      );
+    }
+  }
+
+  Future<void> _showUploadVerificationDocDialog() async {
+    String docType = 'aadhaar';
+    final docNumCtrl = TextEditingController();
+    PickedDocument? picked;
+    bool uploading = false;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text('Upload Verification Document', style: TextStyle(fontWeight: FontWeight.w800)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: docType,
+                  decoration: const InputDecoration(labelText: 'Document Type'),
+                  items: const [
+                    DropdownMenuItem(value: 'aadhaar', child: Text('Government ID / Aadhaar')),
+                    DropdownMenuItem(value: 'police_verification', child: Text('Police Clearance Certificate')),
+                    DropdownMenuItem(value: 'nursing_cert', child: Text('Nursing / Geriatric Certificate')),
+                  ],
+                  onChanged: (v) => setModalState(() => docType = v ?? 'aadhaar'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: docNumCtrl,
+                  decoration: const InputDecoration(labelText: 'Document / Registration Number'),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: uploading
+                      ? null
+                      : () async {
+                          final file = await pickMedicalDocument();
+                          if (file == null) return;
+                          setModalState(() => picked = file);
+                        },
+                  icon: const Icon(Icons.upload_file_rounded),
+                  label: Text(picked != null ? picked!.name : 'Select PDF / JPG / PNG'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: uploading ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: uploading
+                  ? null
+                  : () async {
+                      if (docNumCtrl.text.trim().isEmpty || picked == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Please enter the document number and select a file.'),
+                            backgroundColor: AppColors.coralRed,
+                          ),
+                        );
+                        return;
+                      }
+                      setModalState(() => uploading = true);
+                      try {
+                        await _api.uploadCaregiverVerificationDocument(
+                          documentType: docType,
+                          documentNumber: docNumCtrl.text.trim(),
+                          fileBytes: picked!.bytes,
+                          filename: picked!.name,
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        await _loadCaregiverPortal();
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Document uploaded securely for admin review.'),
+                            backgroundColor: AppColors.mintGreen,
+                          ),
+                        );
+                      } catch (e) {
+                        setModalState(() => uploading = false);
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(e.toString().replaceFirst('Exception: ', '')),
+                            backgroundColor: AppColors.coralRed,
+                          ),
+                        );
+                      }
+                    },
+              child: Text(uploading ? 'Uploading...' : 'Upload'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showBookingDetailsDialog(Map<String, dynamic> b, CareVisitModel visit) async {
+    Map<String, dynamic>? report;
+    if ((b['status']?.toString() ?? '') == 'completed') {
+      try {
+        report = await _api.getBookingVisitReport(b['id'].toString());
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Shift Details: ${visit.seniorName}', style: const TextStyle(fontWeight: FontWeight.w800)),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Service: ${b['service_title'] ?? 'Care Visit'}', style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              Text('Status: ${(b['status'] ?? '').toString().toUpperCase()}'),
+              Text('Schedule: ${visit.scheduledDate} • ${visit.scheduledTime}'),
+              Text('Address: ${visit.address}'),
+              Text('Payment: Pay-After-Service Cash (INR ${b['total_amount'] ?? 0})'),
+              if (report != null) ...[
+                const Divider(height: 18),
+                const Text('Submitted Care Report:', style: TextStyle(fontWeight: FontWeight.w800)),
+                const SizedBox(height: 4),
+                Text('Mood: ${report['mood_observation'] ?? '--'}'),
+                if (report['vital_blood_pressure'] != null)
+                  Text('BP: ${report['vital_blood_pressure']} mmHg'),
+                if (report['vital_pulse'] != null)
+                  Text('Pulse: ${report['vital_pulse']} bpm'),
+                if (report['vital_sugar'] != null)
+                  Text('Sugar: ${report['vital_sugar']} mg/dL'),
+                Text('Notes: ${report['caregiver_notes'] ?? ''}'),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+        ],
+      ),
+    );
   }
 
   Future<void> _handleBookingAction(String bookingId, String action) async {
@@ -177,6 +521,31 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
     return _rawBookings
         .where((b) => b['status'] == 'confirmed' || b['status'] == 'in_progress')
         .toList();
+  }
+
+  Future<int> _fetchActiveSeniorSteps() async {
+    // Find the active senior from current bookings
+    final activeBookings = _rawBookings
+        .where((b) => b['status'] == 'confirmed' || b['status'] == 'in_progress')
+        .toList();
+
+    if (activeBookings.isEmpty) return _activeSeniorSteps;
+
+    final seniorId = activeBookings.first['senior_id']?.toString() ?? '';
+    if (seniorId.isEmpty) return _activeSeniorSteps;
+
+    _activeSeniorId = seniorId;
+
+    try {
+      // Fetch senior profile to get current steps and goal
+      final seniorProfile = await _healthApi.getSeniorProfile(seniorId: seniorId);
+      final steps = seniorProfile.currentSteps;
+      final goal = seniorProfile.dailyStepsGoal;
+      _activeSeniorGoal = goal;
+      return steps;
+    } catch (e) {
+      return _activeSeniorSteps;
+    }
   }
 
   @override
@@ -289,7 +658,6 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
                           ],
                         ),
                       ),
-                    // Caregiver Profile & Availability Card
                     Container(
                       padding: const EdgeInsets.all(18),
                       decoration: BoxDecoration(
@@ -324,6 +692,11 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
                                     ),
                                   ],
                                 ),
+                              ),
+                              IconButton(
+                                tooltip: 'Edit Profile',
+                                icon: const Icon(Icons.edit_rounded, color: AppColors.primaryBlue),
+                                onPressed: _showEditProfileDialog,
                               ),
                             ],
                           ),
@@ -363,30 +736,240 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
                       ),
                     ),
                     const SizedBox(height: 16),
-                    // Summary Chips
-                    Row(
+                    // Active Senior Step Counter - Vitals Overview
+                    if (_selectedTab == 'active' && _filteredBookings.isNotEmpty) ...[
+                      FutureBuilder<int>(
+                        future: _fetchActiveSeniorSteps(),
+                        builder: (context, snapshot) {
+                          final steps = snapshot.data ?? _activeSeniorSteps;
+                          final goal = _activeSeniorGoal;
+                          return Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: AppColors.cardBorder),
+                              boxShadow: [BoxShadow(color: Colors.black.withAlpha(8), blurRadius: 8)],
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    const Icon(Icons.directions_walk_rounded, color: Color(0xFF8B5CF6), size: 20),
+                                    const SizedBox(width: 8),
+                                    const Text(
+                                      'Senior Steps Walked',
+                                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
+                                    ),
+                                    const Spacer(),
+                                    ElevatedButton(
+                                      onPressed: _activeSeniorId.isNotEmpty
+                                          ? () => Navigator.push(
+                                                context,
+                                                MaterialPageRoute(
+                                                  builder: (_) => WalkingHistoryScreen(
+                                                    seniorId: _activeSeniorId,
+                                                    initialSteps: steps,
+                                                    initialGoal: goal,
+                                                  ),
+                                                ),
+                                              )
+                                          : null,
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: const Color(0xFF8B5CF6),
+                                        foregroundColor: Colors.white,
+                                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                      ),
+                                      child: const Text('Walking History', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 12),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '$steps / $goal',
+                                            style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w900, color: Color(0xFF8B5CF6)),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            'Daily Goal Progress',
+                                            style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    SizedBox(
+                                      width: 80,
+                                      height: 80,
+                                      child: Stack(
+                                        alignment: Alignment.center,
+                                        children: [
+                                          SizedBox(
+                                            width: 80,
+                                            height: 80,
+                                            child: CircularProgressIndicator(
+                                              value: (steps / goal).clamp(0.0, 1.0),
+                                              strokeWidth: 8,
+                                              backgroundColor: const Color(0xFF8B5CF6).withAlpha(30),
+                                              valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF8B5CF6)),
+                                            ),
+                                          ),
+                                          Text(
+                                            '${((steps / goal) * 100).clamp(0, 100).toInt()}%',
+                                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
                         ChoiceChip(
                           label: Text('Active ($activeCount)'),
                           selected: _selectedTab == 'active',
                           onSelected: (_) => setState(() => _selectedTab = 'active'),
                         ),
-                        const SizedBox(width: 8),
                         ChoiceChip(
                           label: Text('Requests ($pendingCount)'),
                           selected: _selectedTab == 'pending',
                           onSelected: (_) => setState(() => _selectedTab = 'pending'),
                         ),
-                        const SizedBox(width: 8),
                         ChoiceChip(
                           label: Text('History ($completedCount)'),
                           selected: _selectedTab == 'history',
                           onSelected: (_) => setState(() => _selectedTab = 'history'),
                         ),
+                        ChoiceChip(
+                          label: Text('Schedule (${_availabilitySlots.length})'),
+                          selected: _selectedTab == 'availability',
+                          onSelected: (_) => setState(() => _selectedTab = 'availability'),
+                        ),
+                        ChoiceChip(
+                          label: Text('Documents (${_verificationDocs.length})'),
+                          selected: _selectedTab == 'verification',
+                          onSelected: (_) => setState(() => _selectedTab = 'verification'),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 16),
-                    if (_filteredBookings.isEmpty)
+                    if (_selectedTab == 'availability')
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: AppColors.cardBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text('Weekly Availability Slots', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy)),
+                                ElevatedButton.icon(
+                                  onPressed: () => _showAvailabilitySlotDialog(),
+                                  icon: const Icon(Icons.add_rounded, size: 18),
+                                  label: const Text('Add Slot'),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            if (_availabilitySlots.isEmpty)
+                              const Text('No weekly availability slots configured yet. Add slots so families can book you.', style: TextStyle(color: AppColors.textSecondary))
+                            else
+                              ..._availabilitySlots.map((slot) {
+                                final day = _dayNames[(slot['day_of_week'] as num?)?.toInt() ?? 1] ?? 'Day';
+                                final start = slot['start_time']?.toString() ?? '09:00';
+                                final end = slot['end_time']?.toString() ?? '13:00';
+                                return ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: const Icon(Icons.schedule_rounded, color: AppColors.primaryBlue),
+                                  title: Text(day, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                  subtitle: Text('$start - $end'),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        icon: const Icon(Icons.edit_outlined, color: AppColors.primaryBlue),
+                                        onPressed: () => _showAvailabilitySlotDialog(existing: slot),
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(Icons.delete_outline_rounded, color: AppColors.coralRed),
+                                        onPressed: () => _deleteAvailabilitySlot(slot['id'].toString()),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }),
+                          ],
+                        ),
+                      )
+                    else if (_selectedTab == 'verification')
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: AppColors.cardBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text('Credential Verification', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy)),
+                                ElevatedButton.icon(
+                                  onPressed: _showUploadVerificationDocDialog,
+                                  icon: const Icon(Icons.upload_file_rounded, size: 18),
+                                  label: const Text('Upload Doc'),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Profile Status: $verStatus',
+                              style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.primaryBlue),
+                            ),
+                            const SizedBox(height: 12),
+                            if (_verificationDocs.isEmpty)
+                              const Text('No verification documents uploaded yet. Upload your Government ID or Nursing Certificate.', style: TextStyle(color: AppColors.textSecondary))
+                            else
+                              ..._verificationDocs.map((doc) {
+                                final statusStr = (doc['verification_status']?.toString() ?? 'pending').toUpperCase();
+                                return Card(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  child: ListTile(
+                                    leading: const Icon(Icons.verified_user_rounded, color: AppColors.primaryBlue),
+                                    title: Text('${doc['document_type'] ?? 'Document'} • ${doc['document_number'] ?? ''}'),
+                                    subtitle: Text(
+                                      'Status: $statusStr${doc['rejection_reason'] != null ? ' (${doc['rejection_reason']})' : ''}',
+                                    ),
+                                  ),
+                                );
+                              }),
+                          ],
+                        ),
+                      )
+                    else if (_filteredBookings.isEmpty)
                       Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(24),
@@ -452,9 +1035,13 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
                                   const Icon(Icons.location_on_rounded, size: 16, color: AppColors.textSecondary),
                                   const SizedBox(width: 6),
                                   Expanded(child: Text(visit.address, style: AppTextStyles.bodySmall)),
+                                  TextButton(
+                                    onPressed: () => _showBookingDetailsDialog(b, visit),
+                                    child: const Text('Details'),
+                                  ),
                                 ],
                               ),
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 4),
                               Text(visit.careInstructions, style: const TextStyle(fontSize: 12.5, color: AppColors.navyMuted)),
                               const SizedBox(height: 14),
                               if (status == 'requested')
@@ -510,6 +1097,11 @@ class _CaregiverDashboardScreenState extends State<CaregiverDashboardScreen> {
                 ],
               ),
             ),
+          ),
+          const Positioned(
+            left: 18,
+            bottom: 30,
+            child: VoiceCommandButton(),
           ),
           const Positioned(
             right: 18,

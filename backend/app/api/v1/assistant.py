@@ -6,10 +6,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import (
-    APIRouter, Depends, File, Form, HTTPException,
+    APIRouter, Depends, File, Form, Header, HTTPException,
     Query, UploadFile, status, Body
 )
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import select, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import settings
 from app.core.permissions import get_current_user, check_senior_rebac_access
 from app.database.connection import get_db
+from app.models.family import FamilyRelationship
 from app.models.users import User, SeniorProfile
 from app.models.assistant import AIConversation, AIMessage, AIActionLog
 from app.schemas.assistant import (
@@ -32,6 +33,115 @@ from app.services.ai_tools import execute_confirmed_action
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/assistant", tags=["Phase 5 – AI Voice Assistant"])
+
+
+async def _resolve_assistant_context(
+    requested_senior_id: Optional[uuid.UUID],
+    current_user: User,
+    db: AsyncSession,
+    conversation_id: Optional[uuid.UUID] = None,
+    message_text: str = "",
+) -> tuple[uuid.UUID, list[dict]]:
+    """
+    Resolve explicit, conversational, or natural-language senior target.
+    Returns (resolved_senior_id, ambiguous_candidate_seniors).
+    """
+    if requested_senior_id is not None:
+        try:
+            sp_match = (
+                await db.execute(
+                    select(SeniorProfile).where(
+                        (SeniorProfile.id == requested_senior_id) | (SeniorProfile.user_id == requested_senior_id)
+                    )
+                )
+            ).scalars().first()
+            if sp_match:
+                return sp_match.id, []
+        except Exception:
+            pass
+        return requested_senior_id, []
+
+    if conversation_id is not None:
+        try:
+            conv = (
+                await db.execute(
+                    select(AIConversation).where(AIConversation.id == conversation_id)
+                )
+            ).scalars().first()
+            if conv and (conv.user_id == current_user.id or getattr(current_user, "role", "") == "admin"):
+                return conv.senior_id, []
+        except Exception:
+            pass
+
+    if getattr(current_user, "senior_profile", None) and getattr(current_user.senior_profile, "id", None):
+        return current_user.senior_profile.id, []
+
+    role = (getattr(current_user, "role", "") or "").lower()
+    if role == "senior":
+        try:
+            sp = (
+                await db.execute(select(SeniorProfile).where(SeniorProfile.user_id == current_user.id))
+            ).scalars().first()
+            if sp:
+                return sp.id, []
+        except Exception:
+            pass
+    elif role in ("family", "family_member"):
+        try:
+            rows = (
+                await db.execute(
+                    select(FamilyRelationship, SeniorProfile)
+                    .join(SeniorProfile, SeniorProfile.id == FamilyRelationship.senior_id)
+                    .where(
+                        FamilyRelationship.family_user_id == current_user.id,
+                        FamilyRelationship.status == "active",
+                    )
+                )
+            ).all()
+            if len(rows) == 1:
+                return rows[0][1].id, []
+            if len(rows) > 1:
+                lower_msg = (message_text or "").lower()
+                name_matches = []
+                for _, sp in rows:
+                    full_l = (sp.full_name or "").lower()
+                    pref_l = (sp.preferred_name or "").lower()
+                    gender_l = (sp.gender or "").lower()
+                    first_token = full_l.split()[0] if full_l.split() else ""
+                    if (
+                        (full_l and full_l in lower_msg)
+                        or (first_token and len(first_token) >= 3 and first_token in lower_msg)
+                        or (pref_l and pref_l in lower_msg)
+                        or (gender_l == "male" and any(w in lower_msg for w in ("father", "dad", "papa", "dadaji", "nanaji", "pita", "पिता")))
+                        or (gender_l == "female" and any(w in lower_msg for w in ("mother", "mom", "mama", "dadi", "nani", "mata", "माता", "माँ")))
+                    ):
+                        name_matches.append(sp.id)
+                if len(set(name_matches)) == 1:
+                    return name_matches[0], []
+
+                candidates = [
+                    {
+                        "senior_id": str(sp.id),
+                        "full_name": sp.full_name,
+                        "preferred_name": sp.preferred_name or "",
+                        "relation_type": rel.relation_type,
+                    }
+                    for rel, sp in rows
+                ]
+                return rows[0][1].id, candidates
+        except Exception:
+            pass
+
+    return current_user.id, []
+
+
+async def _resolve_assistant_senior_id(
+    requested_senior_id: Optional[uuid.UUID],
+    current_user: User,
+    db: AsyncSession,
+) -> uuid.UUID:
+    resolved_id, _ = await _resolve_assistant_context(requested_senior_id, current_user, db)
+    return resolved_id
 
 
 # ==============================================================================
@@ -53,22 +163,22 @@ async def chat_with_assistant(
     Handles Hindi, English, and Hinglish queries, executes authorized tools,
     stages actions requiring confirmation, and optionally synthesizes spoken audio.
     """
-    # Auto-resolve senior_id if not explicitly provided
-    target_senior_id = payload.senior_id
-    if not target_senior_id:
-        if getattr(current_user, "senior_profile", None) and getattr(current_user.senior_profile, "id", None):
-            target_senior_id = current_user.senior_profile.id
-        else:
-            target_senior_id = current_user.id
-
-    lang_pref = payload.language_preference if (payload.language_preference and payload.language_preference != "auto") else (payload.language or "auto")
-
     conv_id = payload.conversation_id
     if not conv_id and payload.session_id:
         try:
             conv_id = uuid.UUID(payload.session_id)
         except Exception:
             pass
+
+    target_senior_id, ambiguous_candidates = await _resolve_assistant_context(
+        payload.senior_id,
+        current_user,
+        db,
+        conversation_id=conv_id,
+        message_text=payload.message,
+    )
+
+    lang_pref = payload.language_preference if (payload.language_preference and payload.language_preference != "auto") else (payload.language or "auto")
 
     response = await ai_orchestrator.process_chat_query(
         db=db,
@@ -77,22 +187,39 @@ async def chat_with_assistant(
         message_text=payload.message,
         conversation_id=conv_id,
         language_preference=lang_pref,
-        include_audio=payload.include_audio or False
+        include_audio=payload.include_audio or False,
+        ambiguous_candidates=ambiguous_candidates,
     )
 
-    # If audio synthesis is requested, generate speech URL
+    # If audio synthesis is requested, generate speech URL and persist on last assistant AIMessage
     if payload.include_audio and response.response_text:
         audio_url = await speech_service.synthesize_speech(
             text=response.response_text,
             voice=settings.TTS_VOICE
         )
         response.audio_url = audio_url
+        if audio_url:
+            try:
+                last_msg = (
+                    await db.execute(
+                        select(AIMessage)
+                        .where(AIMessage.conversation_id == response.conversation_id, AIMessage.role == "assistant")
+                        .order_by(AIMessage.created_at.desc())
+                    )
+                ).scalars().first()
+                if last_msg:
+                    last_msg.audio_url = audio_url
+                    await db.commit()
+            except Exception:
+                pass
 
     # Populate legacy compatibility aliases without hardcoded fake URLs
     response.reply_text = response.response_text
     response.audio_tts_url = response.audio_url
     if response.detected_intent in ("check_medicines", "medicine_schedule_query"):
         response.detected_intent = "medicine_schedule_query"
+    elif response.detected_intent == "check_appointments":
+        response.detected_intent = "doctor_appointment_query"
 
     return response
 
@@ -124,13 +251,14 @@ async def voice_assistant_interact(
     """
     await check_senior_rebac_access(senior_id, "health_records", "view_only", current_user, db)
 
+    safe_upload_name = audio_file.filename or "audio.wav"
     file_bytes = await audio_file.read()
-    speech_service.validate_audio_file(audio_file.filename, len(file_bytes))
+    speech_service.validate_audio_file(safe_upload_name, len(file_bytes))
 
     # Transcribe speech
     stt_res = await speech_service.transcribe_audio(
         audio_bytes=file_bytes,
-        filename=audio_file.filename,
+        filename=safe_upload_name,
         language=language_preference
     )
     user_transcript = stt_res.get("transcription", "").strip()
@@ -159,15 +287,25 @@ async def voice_assistant_interact(
             voice=settings.TTS_VOICE
         )
 
+    voice_intent = chat_res.detected_intent
+    if voice_intent in ("check_medicines", "medicine_schedule_query"):
+        voice_intent = "medicine_schedule_query"
+    elif voice_intent == "check_appointments":
+        voice_intent = "doctor_appointment_query"
+
     return VoiceQueryResponse(
         transcription=user_transcript,
         conversation_id=chat_res.conversation_id,
         senior_id=chat_res.senior_id,
         response_text=chat_res.response_text,
         detected_language=chat_res.detected_language,
-        detected_intent=chat_res.detected_intent,
+        detected_intent=voice_intent,
         audio_url=audio_url,
         action_card=chat_res.action_card,
+        action_triggered=chat_res.action_triggered,
+        navigation_target=chat_res.navigation_target,
+        stt_provider=stt_res.get("provider"),
+        is_mock_stt=stt_res.get("is_mock"),
         latency_ms=chat_res.latency_ms
     )
 
@@ -183,12 +321,13 @@ async def transcribe_speech_only(
     current_user: User = Depends(get_current_user)
 ):
     """Transcribes an uploaded audio file and returns transcription and detected language."""
+    safe_upload_name = audio_file.filename or "audio.wav"
     file_bytes = await audio_file.read()
-    speech_service.validate_audio_file(audio_file.filename, len(file_bytes))
+    speech_service.validate_audio_file(safe_upload_name, len(file_bytes))
 
     res = await speech_service.transcribe_audio(
         audio_bytes=file_bytes,
-        filename=audio_file.filename,
+        filename=safe_upload_name,
         language=language
     )
     return TranscriptionResponse(
@@ -277,11 +416,13 @@ async def confirm_staged_action(
         )
 
     # Verify ReBAC permissions before claiming/executing state-changing action
-    required_module = "medicines" if action_log.action_name == "log_medicine_taken" else "health_records"
+    is_med_action = action_log.action_name == "log_medicine_taken"
+    required_module = "medicines" if is_med_action else "health_records"
+    required_level = "full_management" if is_med_action else "view_only"
     await check_senior_rebac_access(
         senior_id=action_log.senior_id,
         module=required_module,
-        required_level="view_only",
+        required_level=required_level,
         user=current_user,
         db=db
     )
@@ -494,12 +635,7 @@ async def get_chat_history(
     db: AsyncSession = Depends(get_db)
 ):
     """Returns turn-by-turn chat history for the active senior session."""
-    target_senior_id = senior_id
-    if not target_senior_id:
-        if getattr(current_user, "senior_profile", None) and getattr(current_user.senior_profile, "id", None):
-            target_senior_id = current_user.senior_profile.id
-        else:
-            target_senior_id = current_user.id
+    target_senior_id = await _resolve_assistant_senior_id(senior_id, current_user, db)
 
     await check_senior_rebac_access(target_senior_id, "health_records", "view_only", current_user, db)
 
@@ -570,12 +706,8 @@ async def clear_chat_history(
     db: AsyncSession = Depends(get_db)
 ):
     """Archives/clears active conversations so a fresh session is started."""
-    target_senior_id = (payload.senior_id if payload and payload.senior_id else senior_id)
-    if not target_senior_id:
-        if getattr(current_user, "senior_profile", None) and getattr(current_user.senior_profile, "id", None):
-            target_senior_id = current_user.senior_profile.id
-        else:
-            target_senior_id = current_user.id
+    raw_senior_id = payload.senior_id if payload and payload.senior_id else senior_id
+    target_senior_id = await _resolve_assistant_senior_id(raw_senior_id, current_user, db)
 
     await check_senior_rebac_access(target_senior_id, "health_records", "view_only", current_user, db)
 
@@ -629,9 +761,36 @@ async def clear_chat_history(
     "/audio/{filename}",
     summary="Serve generated TTS audio files"
 )
-async def serve_tts_audio(filename: str):
-    """Securely streams synthesized assistant speech MP3 files."""
-    audio_path = Path(settings.AI_AUDIO_STORAGE_PATH) / filename
+async def serve_tts_audio(
+    filename: str,
+    token: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
+):
+    """Securely streams synthesized assistant speech MP3 files to authenticated callers."""
+    from app.core.security import decode_access_token
+
+    raw_token = None
+    if authorization and authorization.startswith("Bearer "):
+        raw_token = authorization.split(" ")[1]
+    elif token:
+        raw_token = token
+
+    if not raw_token or not decode_access_token(raw_token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication token required to stream voice audio.",
+        )
+
+    safe_name = os.path.basename(filename)
+    audio_bytes = speech_service.read_audio_bytes(safe_name)
+    if audio_bytes is not None:
+        return Response(
+            content=audio_bytes,
+            media_type="audio/mpeg",
+            headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
+        )
+
+    audio_path = Path(settings.AI_AUDIO_STORAGE_PATH) / safe_name
 
     # Prevent directory traversal attacks
     if not audio_path.resolve().is_relative_to(Path(settings.AI_AUDIO_STORAGE_PATH).resolve()):
@@ -640,14 +799,7 @@ async def serve_tts_audio(filename: str):
             detail="Invalid audio filename."
         )
 
-    if not audio_path.exists() or not audio_path.is_file():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Audio file not found or expired."
-        )
-
-    return FileResponse(
-        path=str(audio_path),
-        media_type="audio/mpeg",
-        filename=filename
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Audio file not found or expired."
     )

@@ -178,6 +178,24 @@ async def delete_availability_slot(
     return {"success": True, "message": "Availability slot deleted"}
 
 
+@router.put("/me/availability/{slot_id}", response_model=AvailabilitySlotResponse)
+async def update_availability_slot(
+    slot_id: uuid.UUID,
+    payload: AvailabilitySlotCreate,
+    current_user: dict = Depends(require_roles(["caregiver", "admin"])),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Edit an existing recurring weekly availability slot for the authenticated caregiver.
+    """
+    user_id, _ = resolve_user_identity(current_user)
+    profile = await caregiver_service.get_profile_by_user_id(db, user_id)
+    if not profile:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Caregiver profile not found")
+
+    return await caregiver_service.update_availability_slot(db, profile.id, slot_id, payload)
+
+
 @router.get("/me/unavailable-dates", response_model=List[UnavailableDateResponse])
 async def list_my_unavailable_dates(
     current_user: dict = Depends(require_roles(["caregiver", "admin"])),

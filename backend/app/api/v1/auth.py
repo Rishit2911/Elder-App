@@ -5,8 +5,9 @@ from app.core.permissions import get_current_user
 from app.database.connection import get_db
 from app.models.users import User
 from app.schemas.auth import (
-    CaregiverRegisterRequest, ConsentCreateRequest, FamilyRegisterRequest, LoginRequest,
-    LogoutRequest, RefreshTokenRequest, SeniorRegisterRequest,
+    CaregiverRegisterRequest, ConsentCreateRequest, DoctorRegisterRequest,
+    FamilyRegisterRequest, ForgotPasswordRequest, LoginRequest, LogoutRequest,
+    RefreshTokenRequest, ResetPasswordRequest, SeniorRegisterRequest,
     StandardResponse, TokenResponse, UserRegisterRequest
 )
 from app.services.auth_service import AuthService
@@ -113,9 +114,34 @@ async def register_caregiver(
     )
 
 
+@router.post("/register/doctor", response_model=StandardResponse, status_code=status.HTTP_201_CREATED)
+async def register_doctor(
+    payload: DoctorRegisterRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Dedicated Doctor Registration creating User(role='doctor') and DoctorProfile.
+    """
+    ip = request.client.host if request.client else None
+    user, profile = await AuthService.register_doctor(db, payload, ip_address=ip)
+    return StandardResponse(
+        success=True,
+        message="Doctor registered successfully",
+        data={
+            "userId": str(user.id),
+            "doctorProfileId": str(profile.id),
+            "fullName": profile.full_name,
+            "specialization": profile.specialization,
+            "role": "doctor"
+        }
+    )
+
+
 @router.post("/login", response_model=StandardResponse)
 @router.post("/login/family", response_model=StandardResponse)
 @router.post("/login/caregiver", response_model=StandardResponse)
+@router.post("/login/doctor", response_model=StandardResponse)
 async def login(
     payload: LoginRequest,
     request: Request,
@@ -229,4 +255,43 @@ async def record_consent(
             "isGranted": consent.is_granted,
             "grantedAt": consent.granted_at.isoformat()
         }
+    )
+
+
+@router.post("/forgot-password", response_model=StandardResponse)
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Initiates a password reset workflow cleanly without disclosing account existence.
+    """
+    ip = request.client.host if request.client else None
+    await AuthService.request_password_reset(db, payload.identifier, ip_address=ip)
+    return StandardResponse(
+        success=True,
+        message="If an account matches those details, a password reset code has been generated.",
+        data={"delivery_channel": "pending_sms_email_gateway"},
+    )
+
+
+@router.post("/reset-password", response_model=StandardResponse)
+async def reset_password(
+    payload: ResetPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Completes password reset using a valid single-use reset code."""
+    ip = request.client.host if request.client else None
+    await AuthService.confirm_password_reset(
+        db=db,
+        identifier=payload.identifier,
+        reset_token=payload.reset_token,
+        new_password=payload.new_password,
+        ip_address=ip,
+    )
+    return StandardResponse(
+        success=True,
+        message="Password updated successfully. Please sign in with your new password.",
     )

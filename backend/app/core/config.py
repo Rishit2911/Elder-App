@@ -41,22 +41,21 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 10080  # 7 days for seamless development & senior testing
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
-    # Database Settings
-    POSTGRES_USER: str = "postgres"
-    POSTGRES_PASSWORD: str = "Rishit@2802"
+    # Database Settings (populated from backend/.env)
+    POSTGRES_USER: str = "seniorcare_admin"
+    POSTGRES_PASSWORD: str = ""
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5432
     POSTGRES_DB: str = "seniorcare_db"
-    DATABASE_URL: str = (
-        "postgresql+asyncpg://postgres:Rishit%402802@localhost:5432/seniorcare_db"
-    )
+    DATABASE_URL: str = ""
 
     # Redis & Celery
     REDIS_URL: str = "redis://localhost:6379/0"
     CELERY_BROKER_URL: str = "redis://localhost:6379/1"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/2"
 
-    # S3 Object Storage
+    # S3 / MinIO Object Storage Configuration
+    STORAGE_BACKEND: str = "local"  # "local" or "s3"
     S3_ENDPOINT_URL: str = "http://localhost:9000"
     S3_ACCESS_KEY: str = "minioadmin"
     S3_SECRET_KEY: str = "minioadmin"
@@ -72,9 +71,11 @@ class Settings(BaseSettings):
     FIREBASE_PROJECT_ID: Optional[str] = "seniorcare-platform"
 
     # Phase 5: AI Assistant, Voice & Speech Configuration
-    AI_PROVIDER: str = "openai"
+    AI_PROVIDER: str = "openai"  # "openai", "ollama", or "mock"
     AI_API_KEY: Optional[str] = None
     OPENAI_API_KEY: Optional[str] = None
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "llama3.1"
     AI_MODEL_NAME: str = "gpt-4o-mini"
     AI_MAX_TOKENS: int = 400
     AI_TEMPERATURE: float = 0.3
@@ -89,6 +90,37 @@ class Settings(BaseSettings):
     # Phase 6: Subscriptions & Razorpay Payment Gateway
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
+    RAZORPAY_WEBHOOK_SECRET: str = ""
+
+    # Phase 6: Paytm Payment Gateway (Staging Default)
+    PAYTM_MID: str = ""
+    PAYTM_MERCHANT_KEY: str = ""
+    PAYTM_ENVIRONMENT: str = "staging"  # "staging" or "production"
+    PAYTM_WEBSITE_NAME: str = "WEBSTAGING"
+    PAYTM_CALLBACK_URL: str = ""
+    PAYTM_CHANNEL_ID: str = "WAP"
+    PAYTM_INDUSTRY_TYPE: str = "Retail"
+    PAYTM_WEBHOOK_SECRET: str = ""
+    PAYTM_SUBSCRIPTION_ENABLED: bool = False
+
+    @property
+    def paytm_base_url(self) -> str:
+        env = (self.PAYTM_ENVIRONMENT or "staging").strip().lower()
+        return (
+            "https://securegw.paytmpayments.com"
+            if env in ("production", "prod", "live")
+            else "https://securestage.paytmpayments.com"
+        )
+
+    @property
+    def is_paytm_staging(self) -> bool:
+        return (self.PAYTM_ENVIRONMENT or "staging").strip().lower() not in ("production", "prod", "live")
+
+    # Nearby Hospital Discovery (Google Places or OpenStreetMap Overpass/Nominatim)
+    HOSPITAL_PROVIDER: str = "auto"  # "auto", "google_places", or "overpass"
+    GOOGLE_PLACES_API_KEY: Optional[str] = None
+    OVERPASS_API_URL: str = "https://overpass-api.de/api/interpreter"
+    NOMINATIM_API_URL: str = "https://nominatim.openstreetmap.org/search"
 
 
 

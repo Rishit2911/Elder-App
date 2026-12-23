@@ -385,6 +385,19 @@ class BookingService:
                 detail=f"Cannot reschedule booking with status '{booking.status}'"
             )
 
+        now_utc = datetime.now(timezone.utc)
+        req_start = payload.new_start_datetime
+        req_end = payload.new_end_datetime
+        if req_start.tzinfo is None:
+            req_start = req_start.replace(tzinfo=timezone.utc)
+        if req_end.tzinfo is None:
+            req_end = req_end.replace(tzinfo=timezone.utc)
+        if req_start <= now_utc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Rescheduled start time must be in the future."
+            )
+
         # Check concurrency overlap on caregiver's schedule for the NEW time window
         overlap_stmt = (
             select(Booking)
@@ -393,8 +406,8 @@ class BookingService:
                 Booking.id != booking.id,
                 Booking.status.in_(["requested", "confirmed", "in_progress"]),
                 and_(
-                    Booking.start_datetime < payload.new_end_datetime,
-                    Booking.end_datetime > payload.new_start_datetime
+                    Booking.start_datetime < req_end,
+                    Booking.end_datetime > req_start
                 )
             )
             .with_for_update()
@@ -406,25 +419,51 @@ class BookingService:
             )
 
         previous_status = booking.status
-        booking.start_datetime = payload.new_start_datetime
-        booking.end_datetime = payload.new_end_datetime
-        total_seconds = (payload.new_end_datetime - payload.new_start_datetime).total_seconds()
+        booking.start_datetime = req_start
+        booking.end_datetime = req_end
+        total_seconds = (req_end - req_start).total_seconds()
         booking.total_hours = max(round(total_seconds / 3600.0, 2), 0.5)
         booking.total_amount = round(booking.total_hours * float(booking.hourly_rate_agreed), 2)
         booking.status = "requested"  # Requires re-confirmation from caregiver
-        booking.updated_at = datetime.now(timezone.utc)
+        booking.updated_at = now_utc
 
         history = BookingStatusHistory(
             booking_id=booking.id,
             previous_status=previous_status,
             new_status="requested",
             changed_by_user_id=user_id,
-            reason_or_notes=f"Rescheduled to {payload.new_start_datetime}. {payload.reason or ''}".strip()
+            reason_or_notes=f"Rescheduled to {req_start.isoformat()}. {payload.reason or ''}".strip()
         )
         db.add(history)
 
+        await activity_service.log_activity(
+            db=db,
+            senior_id=booking.senior_id,
+            event_type="booking_rescheduled",
+            event_title="Caregiver Booking Rescheduled",
+            description=f"Booking {booking.id} rescheduled to {req_start.strftime('%d %b %Y %H:%M UTC')}.",
+            actor_user_id=user_id,
+            metadata={"booking_id": str(booking.id), "new_start": req_start.isoformat()},
+        )
+
         await db.commit()
         await db.refresh(booking)
+
+        try:
+            cg = (
+                await db.execute(select(CaregiverProfile).where(CaregiverProfile.id == booking.caregiver_id))
+            ).scalars().first()
+            if cg and cg.user_id:
+                await fcm_service.send_to_user(
+                    db=db,
+                    user_id=cg.user_id,
+                    title="Booking Reschedule Request",
+                    body=f"A booking was rescheduled to {req_start.strftime('%d %b %Y %H:%M UTC')} and needs confirmation.",
+                    data={"type": "booking_rescheduled", "booking_id": str(booking.id)},
+                )
+        except Exception as push_exc:
+            logger.warning(f"Reschedule push notice failed for booking {booking.id}: {push_exc}")
+
         return booking
 
     # ==========================================================================

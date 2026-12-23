@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 // ignore: avoid_web_libraries_in_flutter
 import 'dart:html' as html;
 // ignore: avoid_web_libraries_in_flutter
@@ -11,18 +12,29 @@ class WebCameraHelper {
   html.MediaStream? _mediaStream;
   final String viewType = 'webcam-view-${DateTime.now().millisecondsSinceEpoch}';
   bool isInitialized = false;
+  String? lastErrorReason;
 
   Future<bool> initializeCamera() async {
+    lastErrorReason = null;
     try {
+      final isSecure = html.window.isSecureContext ?? false;
+      final mediaDevices = html.window.navigator.mediaDevices;
+      if (!isSecure || mediaDevices == null) {
+        lastErrorReason =
+            'Live browser preview requires HTTPS on mobile browsers. Tap below to take a selfie photo with your phone camera.';
+        return false;
+      }
+
       _videoElement = html.VideoElement()
         ..autoplay = true
         ..muted = true
+        ..setAttribute('playsinline', 'true')
         ..style.width = '100%'
         ..style.height = '100%'
         ..style.objectFit = 'cover'
         ..style.transform = 'scaleX(-1)';
 
-      final stream = await html.window.navigator.mediaDevices?.getUserMedia({
+      final stream = await mediaDevices.getUserMedia({
         'video': {
           'facingMode': 'user',
           'width': {'ideal': 640},
@@ -31,20 +43,56 @@ class WebCameraHelper {
         'audio': false,
       });
 
-      if (stream != null) {
-        _mediaStream = stream;
-        _videoElement!.srcObject = stream;
-        ui_web.platformViewRegistry.registerViewFactory(
-          viewType,
-          (int viewId) => _videoElement!,
-        );
-        isInitialized = true;
-        return true;
-      }
+      _mediaStream = stream;
+      _videoElement!.srcObject = stream;
+      ui_web.platformViewRegistry.registerViewFactory(
+        viewType,
+        (int viewId) => _videoElement!,
+      );
+      isInitialized = true;
+      return true;
     } catch (e) {
       debugPrint('Web camera initialization error: $e');
+      lastErrorReason =
+          'Camera permission blocked or requires HTTPS. Tap below to take a selfie photo with your camera.';
     }
     return false;
+  }
+
+  Future<List<int>?> captureSelfieFallback() async {
+    final completer = Completer<List<int>?>();
+    final input = html.FileUploadInputElement()
+      ..accept = 'image/*'
+      ..setAttribute('capture', 'user');
+
+    input.onChange.listen((_) {
+      final files = input.files;
+      if (files == null || files.isEmpty) {
+        if (!completer.isCompleted) completer.complete(null);
+        return;
+      }
+      final reader = html.FileReader();
+      reader.onLoadEnd.listen((_) {
+        final res = reader.result;
+        if (res is ByteBuffer) {
+          if (!completer.isCompleted) completer.complete(res.asUint8List());
+        } else if (res is Uint8List) {
+          if (!completer.isCompleted) completer.complete(res);
+        } else {
+          if (!completer.isCompleted) completer.complete(null);
+        }
+      });
+      reader.onError.listen((_) {
+        if (!completer.isCompleted) completer.complete(null);
+      });
+      reader.readAsArrayBuffer(files.first);
+    });
+
+    input.click();
+    return completer.future.timeout(
+      const Duration(minutes: 2),
+      onTimeout: () => null,
+    );
   }
 
   Future<List<int>?> captureSnapshot() async {
@@ -109,4 +157,3 @@ class WebCameraHelper {
     } catch (_) {}
   }
 }
-

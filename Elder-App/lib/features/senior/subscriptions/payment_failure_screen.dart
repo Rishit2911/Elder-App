@@ -8,6 +8,8 @@ class PaymentFailureScreen extends StatelessWidget {
   final String errorMessage;
   final SubscriptionPlanModel plan;
   final bool isYearly;
+  final String gatewayName;
+  final String retryGateway;
 
   const PaymentFailureScreen({
     super.key,
@@ -15,6 +17,8 @@ class PaymentFailureScreen extends StatelessWidget {
     required this.errorMessage,
     required this.plan,
     required this.isYearly,
+    this.gatewayName = 'Razorpay',
+    this.retryGateway = 'razorpay',
   });
 
   @override
@@ -66,11 +70,11 @@ class PaymentFailureScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 6),
-              const Text(
-                'We were unable to complete your transaction with Razorpay. '
+              Text(
+                'We were unable to complete your transaction with $gatewayName. '
                 'No money was deducted from your account. If deducted, it will be refunded within 3-5 business days.',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: AppColors.textSecondary, height: 1.4),
+                style: const TextStyle(fontSize: 14, color: AppColors.textSecondary, height: 1.4),
               ),
 
               const SizedBox(height: 28),
@@ -156,6 +160,7 @@ class PaymentFailureScreen extends StatelessWidget {
                         builder: (_) => PaymentCheckoutScreen(
                           selectedPlan: plan,
                           isYearly: isYearly,
+                          initialGateway: retryGateway,
                         ),
                       ),
                     );

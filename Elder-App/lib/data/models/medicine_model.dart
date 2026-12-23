@@ -20,6 +20,7 @@ class MedicineModel {
   final Color pillColor;
   final Color liquidTint;
   final bool isTakenToday;
+  final bool isSkippedToday;
   final DateTime? lastTakenAt;
   final bool needsRefill;
   final List<String> history;
@@ -37,6 +38,7 @@ class MedicineModel {
     required this.pillColor,
     required this.liquidTint,
     this.isTakenToday = false,
+    this.isSkippedToday = false,
     this.lastTakenAt,
     this.needsRefill = false,
     this.history = const [],
@@ -162,6 +164,7 @@ class MedicineModel {
       pillColor: pColor,
       liquidTint: lTint,
       isTakenToday: json['is_taken_today'] == true,
+      isSkippedToday: json['is_skipped_today'] == true,
       needsRefill: (json['needs_refill'] == true) || (rem <= 8),
       history: json['history'] is List
           ? List<String>.from((json['history'] as List).map((e) => e.toString()))

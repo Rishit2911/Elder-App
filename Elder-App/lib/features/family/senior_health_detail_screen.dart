@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
+import '../../core/utils/external_action_helper.dart';
+import '../../core/utils/voice_navigation_helper.dart';
 import '../../core/widgets/circular_sos_button.dart';
 import '../../data/models/family_member_model.dart';
 
@@ -108,23 +110,64 @@ class SeniorHealthDetailScreen extends StatelessWidget {
                 const SizedBox(height: 18),
 
                 // Live Vitals Overview
-                const Text('Current Health Readings', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy)),
-                const SizedBox(height: 10),
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Expanded(child: _buildTile('Blood Pressure', senior.bloodPressure, Icons.favorite_rounded, const Color(0xFFFF5D7D))),
-                    const SizedBox(width: 10),
-                    Expanded(child: _buildTile('Blood Sugar', senior.bloodSugar, Icons.water_drop_rounded, const Color(0xFF3B82F6))),
+                    const Text('Current Health Readings', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy)),
+                    if (senior.vitalsRecordedAt.isNotEmpty)
+                      Text(
+                        senior.vitalsRecordedAt,
+                        style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(child: _buildTile('Resting Heart Rate', senior.heartRate, Icons.speed_rounded, const Color(0xFF10B981))),
-                    const SizedBox(width: 10),
-                    Expanded(child: _buildTile('Oxygen Level', senior.oxygenLevel, Icons.air_rounded, const Color(0xFF06B6D4))),
-                  ],
-                ),
+                if (!senior.hasSharedHealthConsent)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: AppColors.warmAmberBg,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppColors.warmAmber),
+                    ),
+                    child: const Text(
+                      'Health readings are private per the senior citizen\'s sharing preferences.',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.navy),
+                    ),
+                  )
+                else ...[
+                  Row(
+                    children: [
+                      Expanded(child: _buildTile('Blood Pressure', senior.bloodPressure, Icons.favorite_rounded, const Color(0xFFFF5D7D))),
+                      const SizedBox(width: 10),
+                      Expanded(child: _buildTile('Blood Sugar', senior.bloodSugar, Icons.water_drop_rounded, const Color(0xFF3B82F6))),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(child: _buildTile('Resting Heart Rate', senior.heartRate, Icons.speed_rounded, const Color(0xFF10B981))),
+                      const SizedBox(width: 10),
+                      Expanded(child: _buildTile('Oxygen Level', senior.oxygenLevel, Icons.air_rounded, const Color(0xFF06B6D4))),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(child: _buildTile('Body Temperature', senior.temperature, Icons.thermostat_rounded, const Color(0xFFF59E0B))),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _buildTile(
+                          'Meds Today',
+                          '${senior.medicinesTakenToday}/${senior.totalMedicinesToday} taken${senior.missedMedicinesToday > 0 ? ' • ${senior.missedMedicinesToday} missed' : ''}',
+                          Icons.medication_rounded,
+                          senior.missedMedicinesToday > 0 ? AppColors.coralRed : AppColors.primaryBlue,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
 
                 const SizedBox(height: 20),
 
@@ -148,15 +191,17 @@ class SeniorHealthDetailScreen extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(senior.assignedCaregiverName, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5, color: AppColors.navy)),
-                            const Text('Assigned Geriatric Nurse • Seva Care Agency', style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary)),
+                            Text(senior.nextCaregiverShift, style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary)),
                           ],
                         ),
                       ),
                       IconButton(
                         icon: const Icon(Icons.call_rounded, color: AppColors.primaryBlue),
                         onPressed: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Calling ${senior.assignedCaregiverName}...')),
+                          ExternalActionHelper.launchPhoneCall(
+                            context,
+                            senior.assignedCaregiverPhone,
+                            contactName: senior.assignedCaregiverName,
                           );
                         },
                       ),
@@ -177,39 +222,49 @@ class SeniorHealthDetailScreen extends StatelessWidget {
                     borderRadius: BorderRadius.circular(20),
                     border: Border.all(color: AppColors.cardBorder),
                   ),
-                  child: Column(
-                    children: senior.recentActivities.map((act) {
-                      return Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              margin: const EdgeInsets.only(top: 4),
-                              width: 8,
-                              height: 8,
-                              decoration: const BoxDecoration(
-                                color: AppColors.primaryBlue,
-                                shape: BoxShape.circle,
+                  child: senior.recentActivities.isEmpty
+                      ? const Text(
+                          'No recent care activity logged yet.',
+                          style: TextStyle(fontSize: 13, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+                        )
+                      : Column(
+                          children: senior.recentActivities.map((act) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 6),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                    margin: const EdgeInsets.only(top: 4),
+                                    width: 8,
+                                    height: 8,
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.primaryBlue,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      act,
+                                      style: const TextStyle(fontSize: 13, height: 1.4, color: AppColors.navy, fontWeight: FontWeight.w500),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                act,
-                                style: const TextStyle(fontSize: 13, height: 1.4, color: AppColors.navy, fontWeight: FontWeight.w500),
-                              ),
-                            ),
-                          ],
+                            );
+                          }).toList(),
                         ),
-                      );
-                    }).toList(),
-                  ),
                 ),
               ],
             ),
           ),
 
+          const Positioned(
+            left: 18,
+            bottom: 30,
+            child: VoiceCommandButton(),
+          ),
           // Floating SOS button
           Positioned(
             right: 20,

@@ -10,6 +10,7 @@ import '../assistant/ai_assistant_screen.dart';
 import '../profile/senior_settings_screen.dart';
 import '../health_records/health_records_screen.dart';
 import '../subscriptions/subscription_plans_screen.dart';
+import '../../notifications/notifications_activity_screen.dart';
 
 class MoreTab extends StatelessWidget {
   const MoreTab({super.key});
@@ -169,8 +170,8 @@ class MoreTab extends StatelessWidget {
           ),
 
           _buildServiceTile(
-            title: 'Talk to a Doctor',
-            subtitle: 'Schedule video consultation with a specialist',
+            title: 'Doctor Directory & Clinic Visits',
+            subtitle: 'Clinic hours, direct phone & in-person visit info',
             icon: Icons.medical_services_rounded,
             iconColor: const Color(0xFF673AB7),
             bgColor: AppColors.softLavenderBg,
@@ -185,8 +186,8 @@ class MoreTab extends StatelessWidget {
           ),
 
           _buildServiceTile(
-            title: 'Ask IRA AI Assistant',
-            subtitle: 'Voice-enabled healthcare & reminder assistant',
+            title: 'Ask RAM AI Assistant',
+            subtitle: 'Voice-enabled Hindi & English care assistant',
             icon: Icons.auto_awesome_rounded,
             iconColor: AppColors.mintGreen,
             bgColor: AppColors.mintBg,
@@ -195,6 +196,22 @@ class MoreTab extends StatelessWidget {
                 context,
                 MaterialPageRoute(
                   builder: (_) => const AIAssistantScreen(),
+                ),
+              );
+            },
+          ),
+
+          _buildServiceTile(
+            title: 'Notifications & Activity Feed',
+            subtitle: 'Medicine alerts, SOS logs & family activity updates',
+            icon: Icons.notifications_active_rounded,
+            iconColor: AppColors.primaryBlue,
+            bgColor: const Color(0xFFE6F0FF),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const NotificationsActivityScreen(),
                 ),
               );
             },

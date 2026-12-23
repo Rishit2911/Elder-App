@@ -12,10 +12,11 @@ logger = logging.getLogger(__name__)
 DEVANAGARI_RANGE = re.compile(r"[\u0900-\u097F]")
 HINGLISH_KEYWORDS = {
     "kya", "kaise", "kab", "kyu", "kyun", "hai", "hain", "mera", "meri", "mere",
-    "dawa", "dawai", "le", "li", "kha", "madad", "batao", "bataiye", "suno",
-    "bhai", "aaya", "theek", "dard", "dikhao", "de", "do", "kaun", "konsi", "kon",
-    "beta", "beti", "pariwar", "aaj", "maine", "aap", "aapka", "aapki", "mujhe",
-    "karo", "raha", "rahi", "ho", "gaya", "gayi"
+    "dawa", "dawai", "dawaiyo", "goli", "le", "li", "kha", "madad", "batao", "bataiye",
+    "suno", "bhai", "aaya", "theek", "dard", "dikhao", "de", "kaun", "konsi", "kon",
+    "beta", "beti", "parivar", "pariwar", "aaj", "maine", "aap", "aapka", "aapki",
+    "mujhe", "karo", "raha", "rahi", "ho", "gaya", "gayi", "kholo", "parchi",
+    "suchna", "kitna", "nahi", "namaste", "chhati", "saans", "behosh"
 }
 
 
@@ -71,9 +72,9 @@ def extract_medicine_name(text: str) -> str:
     # Match capitalized or explicit medicine tokens adjacent to dose verbs
     # e.g., "I took Metformin", "I took my Metformin 500mg tablet", "maine Amlodipine dawai le li"
     stop_words = {
-        "i", "have", "took", "taken", "my", "the", "a", "an", "morning", "evening",
-        "night", "afternoon", "today", "todays", "blood", "pressure", "sugar",
-        "medicine", "medicines", "tablet", "tablets", "pill", "pills", "dose",
+        "i", "have", "already", "just", "now", "took", "taken", "my", "the", "a", "an",
+        "morning", "evening", "night", "afternoon", "today", "todays", "blood", "pressure",
+        "sugar", "medicine", "medicines", "tablet", "tablets", "pill", "pills", "dose",
         "dawa", "dawai", "goli", "maine", "aaj", "ki", "ka", "le", "li", "kha",
         "hai", "please", "log", "mark", "as", "subah", "shaam", "raat",
         "मैंने", "आज", "की", "दवा", "दवाई", "गोली", "ले", "ली", "खा", "है"
@@ -131,10 +132,25 @@ def detect_intent(text: str) -> str:
     if any(p in t for p in family_note_patterns):
         return "send_family_note"
 
+    # Missed doses / Next due medicine queries
+    missed_patterns = [
+        "missed dose", "missed doses", "missed medicine", "did i miss",
+        "skipped dose", "chhoot", "choot", "छूटी"
+    ]
+    if any(p in t for p in missed_patterns):
+        return "check_missed_doses"
+
+    next_dose_patterns = [
+        "due next", "next dose", "which one is due", "next medicine",
+        "agla dose", "agli dawa", "अगली दवा"
+    ]
+    if any(p in t for p in next_dose_patterns):
+        return "check_next_dose"
+
     # Medicine intake logging
-    medicine_log_keywords = ["took", "taken", "kha li", "le li", "ले ली", "खा ली"]
+    medicine_log_keywords = ["took", "taken", "kha li", "le li", "mark it", "mark as taken", "ले ली", "खा ली"]
     medicine_nouns = ["medicine", "medicines", "dawa", "dawai", "tablet", "tablets", "pill", "pills", "dose", "दवा", "दवाई", "गोली"]
-    if any(k in t for k in medicine_log_keywords) and any(n in t for n in medicine_nouns):
+    if any(k in t for k in medicine_log_keywords) and (any(n in t for n in medicine_nouns) or "mark it" in t or "mark that" in t or "took it" in t):
         return "log_medicine_taken"
 
     # Medicines query
@@ -154,9 +170,10 @@ def detect_intent(text: str) -> str:
     if any(p in t for p in vital_patterns):
         return "check_vitals"
 
-    # Medical documents / reports
+    # Medical documents / reports (checked before activity history so "health history" stays medical)
     doc_patterns = [
-        "report", "reports", "document", "prescription", "parchi", "lab report",
+        "report", "reports", "document", "documents", "health record", "health records",
+        "health history", "medical history", "prescription", "parchi", "lab report",
         "पर्ची", "रिपोर्ट", "दस्तावेज़"
     ]
     if any(p in t for p in doc_patterns):
@@ -170,6 +187,13 @@ def detect_intent(text: str) -> str:
     if any(p in t for p in caregiver_patterns):
         return "check_caregivers"
 
+    # Appointments query (explicitly before doctor directory so "next appointment" gets appointments)
+    appt_patterns = [
+        "appointment", "appointments", "checkup", "visit scheduled", "अपॉइंटमेंट", "मुलाकात"
+    ]
+    if any(p in t for p in appt_patterns):
+        return "check_appointments"
+
     # Doctor directory
     doctor_patterns = [
         "doctor", "dr", "physician", "specialist", "clinic", "chikitsak",
@@ -178,15 +202,90 @@ def detect_intent(text: str) -> str:
     if any(p in t for p in doctor_patterns):
         return "doctor_directory"
 
+    # Notifications & Activity Feed navigation
+    notif_patterns = [
+        "notification", "notifications", "alert", "alerts", "suchna", "सूचना", "अलर्ट"
+    ]
+    if any(p in t for p in notif_patterns):
+        return "check_notifications"
+
+    activity_patterns = [
+        "activity", "activity feed", "recent activity", "audit log", "गतिविधि"
+    ]
+    if any(p in t for p in activity_patterns):
+        return "check_activity"
+
+    profile_patterns = [
+        "profile", "settings", "account", "meri profile", "apni profile", "प्रोफ़ाइल", "सेटिंग्स"
+    ]
+    if any(p in t for p in profile_patterns):
+        return "open_profile"
+
+    # Nearby hospitals & subscription screens
+    if any(p in t for p in ("hospital", "hospitals", "ambulance", "अस्पताल")):
+        return "nearby_hospitals"
+    if any(p in t for p in ("subscription", "membership", "plan", "billing", "सदस्यता")):
+        return "subscriptions"
+
     # Family & Emergency Contacts
     family_patterns = [
-        "family", "son", "daughter", "child", "beta", "beti", "pariwar",
+        "family", "son", "daughter", "child", "beta", "beti", "parivar", "pariwar",
         "phone number", "call my", "परिवार", "बेटा", "बेटी"
     ]
     if any(p in t for p in family_patterns):
         return "family_contacts"
 
     return "general_query"
+
+
+def detect_navigation_target(text: str, detected_intent: str) -> Optional[str]:
+    """
+    Maps natural bilingual Hindi/English/Hinglish navigation utterances
+    to explicit Flutter navigation targets without disrupting informational queries.
+    """
+    t = (text or "").lower()
+    if detected_intent == "prompt_injection":
+        return None
+    if detected_intent == "emergency_distress":
+        return "sos"
+
+    is_question = any(t.startswith(q) for q in ("what ", "how ", "why ", "do i ", "are there ", "kya "))
+    nav_triggers = (
+        "open ", "show ", "go to", "take me", "navigate", "switch to", "view ",
+        "book ", "dikhao", "dikha", "kholo", "le chalo", "खोलो", "दिखाओ", "दिखानी"
+    )
+    wants_nav = any(k in t for k in nav_triggers)
+
+    if detected_intent == "check_notifications" and (wants_nav or not is_question):
+        return "notifications"
+    if detected_intent == "check_activity" and (wants_nav or not is_question):
+        return "activity"
+    if detected_intent == "open_profile" and wants_nav:
+        return "profile"
+    if detected_intent == "nearby_hospitals" and wants_nav:
+        return "hospitals"
+    if detected_intent == "subscriptions" and wants_nav:
+        return "subscriptions"
+    if detected_intent == "check_caregivers" and (wants_nav or "book" in t):
+        return "book_caregiver"
+    if detected_intent == "doctor_directory" and wants_nav:
+        return "doctors"
+    if detected_intent == "check_appointments" and wants_nav:
+        return "doctors"
+    if detected_intent in ("check_missed_doses", "check_next_dose") and wants_nav:
+        return "medicines"
+    if detected_intent == "check_documents" and wants_nav:
+        return "health_records"
+    if detected_intent == "check_vitals" and wants_nav:
+        return "health_records"
+    if detected_intent == "check_medicines" and wants_nav:
+        return "medicines"
+    if detected_intent == "family_contacts" and (wants_nav or "dashboard" in t):
+        if "emergency contact" in t or "call my emergency" in t:
+            return "sos"
+        return "family"
+
+    return None
 
 
 class BaseLLMProvider(ABC):
@@ -208,6 +307,27 @@ class MockLLMProvider(BaseLLMProvider):
     Deterministic rule-based LLM provider for tests, offline operation,
     and rapid development when external API keys are unavailable.
     """
+
+    def _resolve_context_medicine_from_messages(self, messages: List[Dict[str, Any]], last_user_message: str) -> str:
+        explicit = extract_medicine_name(last_user_message)
+        if explicit != "Scheduled Medicine":
+            return explicit
+        # Check recent assistant/tool messages in multi-turn history for an already-discussed medicine
+        for m in reversed(messages[:-1]):
+            text = str(m.get("content") or "")
+            # Look for bullet/line medicine names like "Metformin (500mg)" or "Next due dose: Dolo"
+            match = re.search(r"([A-Z][A-Za-z0-9\-]{2,})\s*\(", text)
+            if match:
+                return match.group(1)
+        return "Scheduled Medicine"
+
+    def _resolve_context_doctor_from_messages(self, messages: List[Dict[str, Any]]) -> Optional[str]:
+        for m in reversed(messages[:-1]):
+            text = str(m.get("content") or "")
+            match = re.search(r"Dr\.?\s+([A-Z][A-Za-z\. ]{2,40})", text)
+            if match:
+                return match.group(1).strip()
+        return None
 
     async def generate_response(
         self,
@@ -237,6 +357,7 @@ class MockLLMProvider(BaseLLMProvider):
 
         elif intent == "emergency_distress":
             tool_calls.append({
+                "id": "call_sos_1",
                 "name": "trigger_emergency_sos",
                 "arguments": {
                     "reason": last_user_message
@@ -251,6 +372,7 @@ class MockLLMProvider(BaseLLMProvider):
 
         elif intent == "send_family_note":
             tool_calls.append({
+                "id": "call_note_1",
                 "name": "send_family_note",
                 "arguments": {
                     "message_text": last_user_message
@@ -264,8 +386,9 @@ class MockLLMProvider(BaseLLMProvider):
                 content = "Would you like me to share this note with your family members? Please confirm below."
 
         elif intent == "log_medicine_taken":
-            med_name = extract_medicine_name(last_user_message)
+            med_name = self._resolve_context_medicine_from_messages(messages, last_user_message)
             tool_calls.append({
+                "id": "call_log_med_1",
                 "name": "log_medicine_taken",
                 "arguments": {
                     "medicine_name": med_name,
@@ -279,8 +402,17 @@ class MockLLMProvider(BaseLLMProvider):
             else:
                 content = "Would you like me to record that you have taken your scheduled medicine? Please confirm below."
 
+        elif intent == "check_missed_doses" or intent == "check_next_dose":
+            tool_calls.append({
+                "id": "call_missed_1",
+                "name": "get_missed_doses",
+                "arguments": {}
+            })
+            content = "Checking your pending, due, and missed medication schedule..."
+
         elif intent == "check_medicines":
             tool_calls.append({
+                "id": "call_meds_1",
                 "name": "get_today_medicines",
                 "arguments": {}
             })
@@ -291,8 +423,17 @@ class MockLLMProvider(BaseLLMProvider):
             else:
                 content = "Let me check today's medicine schedule for you..."
 
+        elif intent == "check_appointments":
+            tool_calls.append({
+                "id": "call_appt_1",
+                "name": "get_upcoming_appointments",
+                "arguments": {}
+            })
+            content = "Checking upcoming doctor appointments..."
+
         elif intent == "check_vitals":
             tool_calls.append({
+                "id": "call_vitals_1",
                 "name": "get_recent_vitals",
                 "arguments": {}
             })
@@ -305,6 +446,7 @@ class MockLLMProvider(BaseLLMProvider):
 
         elif intent == "check_documents":
             tool_calls.append({
+                "id": "call_docs_1",
                 "name": "get_health_document_summary",
                 "arguments": {}
             })
@@ -317,6 +459,7 @@ class MockLLMProvider(BaseLLMProvider):
 
         elif intent == "check_caregivers":
             tool_calls.append({
+                "id": "call_bookings_1",
                 "name": "get_upcoming_bookings",
                 "arguments": {}
             })
@@ -328,9 +471,11 @@ class MockLLMProvider(BaseLLMProvider):
                 content = "Looking up your upcoming caregiver visits and bookings..."
 
         elif intent == "doctor_directory":
+            ctx_doc = self._resolve_context_doctor_from_messages(messages)
             tool_calls.append({
+                "id": "call_doc_1",
                 "name": "get_doctor_contact",
-                "arguments": {}
+                "arguments": {"doctor_name": ctx_doc} if ctx_doc else {}
             })
             if lang == "hi":
                 content = "मैं आपके डॉक्टर और क्लिनिक के संपर्क विवरण देख रहा हूँ..."
@@ -339,8 +484,17 @@ class MockLLMProvider(BaseLLMProvider):
             else:
                 content = "Looking up your doctor and clinic contact details..."
 
+        elif intent == "check_notifications":
+            tool_calls.append({
+                "id": "call_notif_1",
+                "name": "get_notifications_summary",
+                "arguments": {}
+            })
+            content = "Checking your recent notifications..."
+
         elif intent == "family_contacts":
             tool_calls.append({
+                "id": "call_fam_1",
                 "name": "get_family_contacts",
                 "arguments": {}
             })
@@ -351,8 +505,23 @@ class MockLLMProvider(BaseLLMProvider):
             else:
                 content = "Checking your family and emergency contacts for you..."
 
+        elif intent == "check_activity":
+            if lang == "hi":
+                content = "मैं आपकी हालिया गतिविधि सूची (Activity Feed) खोल रहा हूँ।"
+            elif lang == "hinglish":
+                content = "Main aapka recent activity feed khol raha hoon."
+            else:
+                content = "Opening your recent activity feed."
+
+        elif intent == "open_profile":
+            if lang == "hi":
+                content = "मैं आपकी प्रोफ़ाइल और सेटिंग्स खोल रहा हूँ।"
+            elif lang == "hinglish":
+                content = "Main aapki profile aur settings khol raha hoon."
+            else:
+                content = "Opening your profile and settings."
+
         else:
-            # Polite elderly-friendly conversational reply
             if lang == "hi":
                 content = "नमस्ते! मैं आपका वरिष्ठ सेवा सहायक हूँ। मैं आपकी दवाइयों, स्वास्थ्य रिकॉर्ड, केयरगिवर या किसी भी सहायता में मदद कर सकता हूँ। आप क्या जानना चाहते हैं?"
             elif lang == "hinglish":
@@ -364,7 +533,10 @@ class MockLLMProvider(BaseLLMProvider):
             "content": content,
             "tool_calls": tool_calls,
             "detected_language": lang,
-            "detected_intent": intent
+            "detected_intent": intent,
+            "provider": "mock",
+            "model": "deterministic-fallback",
+            "fallback_used": False,
         }
 
 
@@ -409,42 +581,176 @@ class OpenAIProvider(BaseLLMProvider):
             "Content-Type": "application/json"
         }
 
-        try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                response = await client.post(self.endpoint, json=payload, headers=headers)
-                if response.status_code != 200:
-                    logger.error(f"OpenAI API error {response.status_code}: {response.text}")
-                    mock = MockLLMProvider()
-                    return await mock.generate_response(messages, tools, temperature)
+        last_error: Optional[str] = None
+        for attempt in range(2):
+            try:
+                async with httpx.AsyncClient(timeout=20.0) as client:
+                    response = await client.post(self.endpoint, json=payload, headers=headers)
+                    if response.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                        continue
+                    if response.status_code != 200:
+                        last_error = f"OpenAI API HTTP {response.status_code}"
+                        logger.error("OpenAI API error %s", response.status_code)
+                        break
 
-                data = response.json()
-                choice = data["choices"][0]["message"]
-                content = choice.get("content") or ""
-                raw_tool_calls = choice.get("tool_calls") or []
+                    data = response.json()
+                    choice = data["choices"][0]["message"]
+                    content = choice.get("content") or ""
+                    raw_tool_calls = choice.get("tool_calls") or []
 
-                parsed_tool_calls = []
-                for tc in raw_tool_calls:
-                    fn = tc.get("function", {})
-                    fn_name = fn.get("name")
-                    try:
-                        args = json.loads(fn.get("arguments", "{}"))
-                    except Exception:
-                        args = {}
-                    parsed_tool_calls.append({
-                        "name": fn_name,
-                        "arguments": args
-                    })
+                    parsed_tool_calls = []
+                    for idx, tc in enumerate(raw_tool_calls):
+                        fn = tc.get("function", {})
+                        fn_name = fn.get("name")
+                        try:
+                            args = json.loads(fn.get("arguments", "{}"))
+                        except Exception:
+                            args = {}
+                        parsed_tool_calls.append({
+                            "id": tc.get("id") or f"call_{idx}",
+                            "name": fn_name,
+                            "arguments": args
+                        })
 
-                return {
-                    "content": content,
-                    "tool_calls": parsed_tool_calls,
-                    "detected_language": lang,
-                    "detected_intent": intent
+                    return {
+                        "content": content,
+                        "tool_calls": parsed_tool_calls,
+                        "raw_tool_calls": raw_tool_calls,
+                        "detected_language": lang,
+                        "detected_intent": intent,
+                        "provider": "openai",
+                        "model": self.model_name,
+                        "fallback_used": False,
+                    }
+            except Exception as e:
+                last_error = str(e)
+                if attempt == 0:
+                    continue
+
+        logger.warning("OpenAI provider failed (%s); using deterministic offline fallback.", last_error)
+        fallback = await MockLLMProvider().generate_response(messages, tools, temperature)
+        fallback["provider"] = "openai"
+        fallback["model"] = self.model_name
+        fallback["fallback_used"] = True
+        fallback["provider_error"] = last_error
+        return fallback
+
+
+class OllamaProvider(BaseLLMProvider):
+    """
+    Local / Self-hosted Ollama LLM provider using HTTP /api/chat.
+    Falls back cleanly to MockLLMProvider when Ollama daemon is unavailable.
+    """
+
+    def __init__(self, base_url: str = "http://localhost:11434", model_name: str = "llama3.1"):
+        self.base_url = base_url.rstrip("/")
+        self.model_name = model_name
+
+    async def generate_response(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        temperature: float = 0.3,
+    ) -> Dict[str, Any]:
+        last_user_message = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                last_user_message = m.get("content", "")
+                break
+
+        lang = detect_language(last_user_message)
+        intent = detect_intent(last_user_message)
+
+        has_tool_results = any(m.get("role") == "tool" for m in messages)
+        # Format role="tool" messages concisely for Ollama compatibility
+        normalized_messages: List[Dict[str, Any]] = []
+        for m in messages:
+            if m.get("role") == "tool":
+                normalized_messages.append({
+                    "role": "tool",
+                    "content": str(m.get("content") or ""),
+                })
+            elif m.get("role") == "assistant" and m.get("tool_calls"):
+                normalized_messages.append({
+                    "role": "assistant",
+                    "content": str(m.get("content") or ""),
+                })
+            else:
+                normalized_messages.append({
+                    "role": m.get("role", "user"),
+                    "content": str(m.get("content") or ""),
+                })
+
+        last_error: Optional[str] = None
+        for attempt in range(2):
+            try:
+                chat_payload: Dict[str, Any] = {
+                    "model": self.model_name,
+                    "messages": normalized_messages,
+                    "stream": False,
+                    "options": {
+                        "temperature": temperature,
+                        "num_predict": settings.AI_MAX_TOKENS,
+                    },
                 }
-        except Exception as e:
-            logger.warning(f"Failed to communicate with OpenAI ({e}); falling back to mock provider.")
-            mock = MockLLMProvider()
-            return await mock.generate_response(messages, tools, temperature)
+                if tools and not has_tool_results:
+                    chat_payload["tools"] = tools
+
+                async with httpx.AsyncClient(timeout=45.0) as client:
+                    resp = await client.post(
+                        f"{self.base_url}/api/chat",
+                        json=chat_payload,
+                    )
+                    if resp.status_code >= 500 and attempt == 0:
+                        continue
+                    if resp.status_code != 200:
+                        raise RuntimeError(f"Ollama HTTP {resp.status_code}")
+                    data = resp.json()
+                    msg_obj = data.get("message") or {}
+                    content = (msg_obj.get("content") or "").strip()
+                    raw_tool_calls = msg_obj.get("tool_calls") or []
+                    parsed_tools: List[Dict[str, Any]] = []
+                    for idx, tc in enumerate(raw_tool_calls):
+                        fn = tc.get("function", {})
+                        fn_name = fn.get("name")
+                        raw_args = fn.get("arguments", {})
+                        if isinstance(raw_args, str):
+                            try:
+                                args = json.loads(raw_args)
+                            except Exception:
+                                args = {}
+                        elif isinstance(raw_args, dict):
+                            args = raw_args
+                        else:
+                            args = {}
+                        if fn_name:
+                            parsed_tools.append({"id": f"ollama_call_{idx}", "name": fn_name, "arguments": args})
+
+                    if not content and not parsed_tools:
+                        raise RuntimeError("Empty Ollama response")
+                    if not parsed_tools and not has_tool_results:
+                        parsed_tools = (await MockLLMProvider().generate_response(messages, tools, temperature)).get("tool_calls", [])
+                    return {
+                        "content": content,
+                        "tool_calls": parsed_tools,
+                        "detected_language": lang,
+                        "detected_intent": intent,
+                        "provider": "ollama",
+                        "model": self.model_name,
+                        "fallback_used": False,
+                    }
+            except Exception as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+                if attempt == 0:
+                    continue
+
+        logger.warning("Ollama unavailable (%s); falling back to deterministic offline fallback.", last_error)
+        fallback = await MockLLMProvider().generate_response(messages, tools, temperature)
+        fallback["provider"] = "ollama"
+        fallback["model"] = self.model_name
+        fallback["fallback_used"] = True
+        fallback["provider_error"] = last_error
+        return fallback
 
 
 _global_provider: Optional[BaseLLMProvider] = None
@@ -453,16 +759,21 @@ _global_provider: Optional[BaseLLMProvider] = None
 def get_ai_provider() -> BaseLLMProvider:
     """
     Factory resolving the active LLM provider.
-    Uses OpenAIProvider when API key is provided and AI_PROVIDER=='openai',
-    otherwise falls back to MockLLMProvider.
+    Supports OpenAIProvider ('openai'), OllamaProvider ('ollama'), or MockLLMProvider.
     """
     global _global_provider
     if _global_provider is not None:
         return _global_provider
 
+    provider_name = (settings.AI_PROVIDER or "openai").lower()
+    if provider_name == "ollama":
+        return OllamaProvider(base_url=settings.OLLAMA_BASE_URL, model_name=settings.OLLAMA_MODEL)
+
     api_key = settings.AI_API_KEY or settings.OPENAI_API_KEY
-    if api_key and settings.AI_PROVIDER.lower() == "openai":
+    if api_key and provider_name in ("openai", "auto"):
         return OpenAIProvider(api_key=api_key, model_name=settings.AI_MODEL_NAME)
+    if provider_name == "auto":
+        return OllamaProvider(base_url=settings.OLLAMA_BASE_URL, model_name=settings.OLLAMA_MODEL)
     return MockLLMProvider()
 
 

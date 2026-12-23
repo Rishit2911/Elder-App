@@ -52,3 +52,17 @@ class DoctorAdminCreateRequest(BaseModel):
     available_hours: Optional[str] = None
     is_verified: bool = True
     is_active: bool = True
+
+
+class DoctorAppointmentCreateRequest(BaseModel):
+    doctor_id: uuid.UUID
+    senior_id: Optional[uuid.UUID] = None
+    scheduled_time: datetime
+    appointment_type: str = Field("clinic_visit", pattern="^(clinic_visit|home_visit)$")
+    reason_for_consultation: str = Field(..., min_length=3, max_length=1000)
+
+
+class DoctorAppointmentStatusUpdateRequest(BaseModel):
+    status: str = Field(..., pattern="^(scheduled|completed|cancelled|no_show|rescheduled)$")
+    scheduled_time: Optional[datetime] = None
+    doctor_notes: Optional[str] = Field(None, max_length=2000)

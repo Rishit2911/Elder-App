@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/utils/voice_navigation_helper.dart';
 import '../../data/models/user_model.dart';
 import '../../data/services/api_service.dart';
 import '../../data/services/auth_api_service.dart';
 import '../auth/login_screen.dart';
 
 class AdminDashboardScreen extends StatefulWidget {
-  const AdminDashboardScreen({super.key});
+  final ApiService? apiService;
+
+  const AdminDashboardScreen({super.key, this.apiService});
 
   @override
   State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
@@ -14,7 +17,7 @@ class AdminDashboardScreen extends StatefulWidget {
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   final AuthApiService _authApi = AuthApiService();
-  final ApiService _api = ApiService();
+  late final ApiService _api;
 
   int _activeTabIndex = 0;
   bool _isLoading = true;
@@ -22,6 +25,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   Map<String, dynamic> _overview = {};
   List<Map<String, dynamic>> _pendingCaregivers = [];
+  List<Map<String, dynamic>> _allCaregivers = [];
+  List<Map<String, dynamic>> _doctors = [];
+  List<Map<String, dynamic>> _services = [];
   List<Map<String, dynamic>> _sosAlerts = [];
   List<Map<String, dynamic>> _bookings = [];
   List<Map<String, dynamic>> _disputes = [];
@@ -31,6 +37,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   @override
   void initState() {
     super.initState();
+    _api = widget.apiService ?? ApiService();
     _loadAdminData();
   }
 
@@ -49,10 +56,31 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       final paymentsRes = await _api.getAdminPayments();
       final usersRes = await _api.getAdminUsers();
 
+      List<Map<String, dynamic>> allCg = [];
+      try {
+        final cgRes = await _api.getAllCaregiversAdmin();
+        allCg = (cgRes['caregivers'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
+      } catch (_) {}
+
+      List<Map<String, dynamic>> docs = [];
+      try {
+        final dRes = await _api.getAllDoctorsAdmin();
+        docs = (dRes['doctors'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
+      } catch (_) {}
+
+      List<Map<String, dynamic>> svcs = [];
+      try {
+        final sRes = await _api.getAdminServices();
+        svcs = sRes.whereType<Map<String, dynamic>>().toList();
+      } catch (_) {}
+
       if (!mounted) return;
       setState(() {
         _overview = overview;
         _pendingCaregivers = (pendingRes['pending_caregivers'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
+        _allCaregivers = allCg;
+        _doctors = docs;
+        _services = svcs;
         _sosAlerts = (sosRes['alerts'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
         _bookings = (bookingsRes['bookings'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? [];
         _disputes = disputesRes.whereType<Map<String, dynamic>>().toList();
@@ -78,6 +106,34 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
+  Future<bool> _confirmSensitiveAction({
+    required String title,
+    required String message,
+    String confirmLabel = 'Confirm',
+    bool destructive = false,
+  }) async {
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+        content: Text(message),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: destructive ? AppColors.coralRed : AppColors.primaryBlue,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+    return res == true;
+  }
+
   Future<void> _approveCaregiver(String caregiverId) async {
     try {
       await _api.approveCaregiver(caregiverId);
@@ -94,7 +150,14 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
-  Future<void> _rejectCaregiver(String caregiverId) async {
+  Future<void> _rejectCaregiver(String caregiverId, String name) async {
+    final ok = await _confirmSensitiveAction(
+      title: 'Reject Caregiver Application?',
+      message: 'Rejecting $name will mark their application rejected and disable bookings.',
+      confirmLabel: 'Reject',
+      destructive: true,
+    );
+    if (!ok) return;
     try {
       await _api.rejectCaregiver(caregiverId, reason: 'Verification documents incomplete');
       if (!mounted) return;
@@ -110,7 +173,206 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
+  Future<void> _suspendCaregiver(String caregiverId, String name) async {
+    final ok = await _confirmSensitiveAction(
+      title: 'Suspend Caregiver?',
+      message: 'Suspending $name removes them from senior search and blocks new shift bookings.',
+      confirmLabel: 'Suspend',
+      destructive: true,
+    );
+    if (!ok) return;
+    try {
+      await _api.suspendCaregiver(caregiverId, reason: 'Suspended via Admin Console');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Caregiver suspended.'), backgroundColor: AppColors.warmAmber),
+      );
+      await _loadAdminData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+      );
+    }
+  }
+
+  Future<void> _reinstateCaregiver(String caregiverId, String name) async {
+    final ok = await _confirmSensitiveAction(
+      title: 'Reinstate Caregiver?',
+      message: 'Reinstating $name restores approved marketplace visibility and availability.',
+      confirmLabel: 'Reinstate',
+    );
+    if (!ok) return;
+    try {
+      await _api.reinstateCaregiver(caregiverId, reason: 'Reinstated via Admin Console');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Caregiver reinstated.'), backgroundColor: AppColors.mintGreen),
+      );
+      await _loadAdminData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+      );
+    }
+  }
+
+  Future<void> _verifyDoctor(String doctorId, String name, bool verify) async {
+    final ok = await _confirmSensitiveAction(
+      title: verify ? 'Verify Doctor Profile?' : 'Revoke Doctor Verification?',
+      message: verify
+          ? 'Mark $name as verified in the public doctor directory?'
+          : 'Unverify $name and remove verified directory badge?',
+      confirmLabel: verify ? 'Verify' : 'Unverify',
+      destructive: !verify,
+    );
+    if (!ok) return;
+    try {
+      await _api.verifyDoctorAdmin(doctorId, isVerified: verify);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(verify ? 'Doctor verified.' : 'Doctor verification revoked.'),
+          backgroundColor: AppColors.mintGreen,
+        ),
+      );
+      await _loadAdminData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+      );
+    }
+  }
+
+  Future<void> _toggleDoctorActive(String doctorId, String name, bool active) async {
+    final ok = await _confirmSensitiveAction(
+      title: active ? 'Activate Doctor?' : 'Deactivate Doctor?',
+      message: active
+          ? 'Restore $name to active clinic consultation listings?'
+          : 'Deactivate $name so no new clinic appointments can be booked?',
+      confirmLabel: active ? 'Activate' : 'Deactivate',
+      destructive: !active,
+    );
+    if (!ok) return;
+    try {
+      await _api.toggleDoctorActiveAdmin(doctorId, isActive: active);
+      if (!mounted) return;
+      await _loadAdminData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+      );
+    }
+  }
+
+  Future<void> _showCreateServiceDialog() async {
+    final titleCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    final rateCtrl = TextEditingController(text: '350');
+    String category = 'daily_companion';
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: const Text('Create Care Service', style: TextStyle(fontWeight: FontWeight.w800)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Service Title *')),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: category,
+                  decoration: const InputDecoration(labelText: 'Category'),
+                  items: const [
+                    DropdownMenuItem(value: 'daily_companion', child: Text('Daily Companion')),
+                    DropdownMenuItem(value: 'nursing_care', child: Text('Nursing Care')),
+                    DropdownMenuItem(value: 'physiotherapy', child: Text('Physiotherapy')),
+                    DropdownMenuItem(value: 'post_surgery', child: Text('Post-Surgery Care')),
+                  ],
+                  onChanged: (v) => setModalState(() => category = v ?? 'daily_companion'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: rateCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Base Hourly Rate (INR) *'),
+                ),
+                const SizedBox(height: 10),
+                TextField(controller: descCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Description *')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () async {
+                final title = titleCtrl.text.trim();
+                final desc = descCtrl.text.trim();
+                final rate = double.tryParse(rateCtrl.text.trim());
+                if (title.isEmpty || desc.isEmpty || rate == null || rate <= 0) return;
+                Navigator.pop(ctx);
+                try {
+                  await _api.createAdminService(
+                    title: title,
+                    category: category,
+                    description: desc,
+                    baseHourlyRate: rate,
+                  );
+                  await _loadAdminData();
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Marketplace service created.'), backgroundColor: AppColors.mintGreen),
+                  );
+                } catch (e) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+                  );
+                }
+              },
+              child: const Text('Create'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleUserActive(String userId, String name, bool targetState) async {
+    final ok = await _confirmSensitiveAction(
+      title: targetState ? 'Activate User Account?' : 'Deactivate User Account?',
+      message: targetState
+          ? 'Re-enable sign-in access for $name?'
+          : 'Deactivating $name will immediately block future logins.',
+      confirmLabel: targetState ? 'Activate' : 'Deactivate',
+      destructive: !targetState,
+    );
+    if (!ok) return;
+    try {
+      await _api.toggleUserActiveAdmin(userId, isActive: targetState);
+      if (!mounted) return;
+      await _loadAdminData();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: AppColors.coralRed),
+      );
+    }
+  }
+
   Future<void> _resolveSosAlert(String sosId) async {
+    final ok = await _confirmSensitiveAction(
+      title: 'Resolve Emergency SOS Alert?',
+      message: 'Mark this SOS incident as resolved in PostgreSQL?',
+      confirmLabel: 'Resolve Incident',
+    );
+    if (!ok) return;
     try {
       await _api.resolveAdminSosAlert(sosId, notes: 'Resolved from Admin Console');
       if (!mounted) return;
@@ -127,6 +389,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Future<void> _resolveDispute(String disputeId) async {
+    final ok = await _confirmSensitiveAction(
+      title: 'Resolve Marketplace Dispute?',
+      message: 'Close this dispute as reviewed and resolved?',
+      confirmLabel: 'Resolve',
+    );
+    if (!ok) return;
     try {
       await _api.resolveAdminDispute(disputeId, resolutionNotes: 'Reviewed and resolved by admin');
       if (!mounted) return;
@@ -192,51 +460,61 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           const SizedBox(width: 8),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: _loadAdminData,
-        child: SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
-          child: _isLoading
-              ? const Center(
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(vertical: 60),
-                    child: CircularProgressIndicator(color: AppColors.primaryBlue),
-                  ),
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (_errorMessage != null)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 16),
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: AppColors.coralRed.withAlpha(20),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.coralRed),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.lock_outline_rounded, color: AppColors.coralRed),
-                            const SizedBox(width: 10),
-                            Expanded(child: Text(_errorMessage!, style: const TextStyle(color: AppColors.navy, fontSize: 13))),
-                            TextButton(onPressed: _loadAdminData, child: const Text('Retry')),
-                          ],
-                        ),
+      body: Stack(
+        children: [
+          RefreshIndicator(
+            onRefresh: _loadAdminData,
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 90),
+              child: _isLoading
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 60),
+                        child: CircularProgressIndicator(color: AppColors.primaryBlue),
                       ),
-                    _buildStatusHeader(),
-                    const SizedBox(height: 20),
-                    _buildMetricsGrid(),
-                    const SizedBox(height: 24),
-                    _buildTabSelector(),
-                    const SizedBox(height: 16),
-                    if (_activeTabIndex == 0) _buildOverviewTab(),
-                    if (_activeTabIndex == 1) _buildSosConsoleTab(),
-                    if (_activeTabIndex == 2) _buildUserDirectoryTab(),
-                  ],
-                ),
-        ),
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (_errorMessage != null)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 16),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: AppColors.coralRed.withAlpha(20),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: AppColors.coralRed),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.lock_outline_rounded, color: AppColors.coralRed),
+                                const SizedBox(width: 10),
+                                Expanded(child: Text(_errorMessage!, style: const TextStyle(color: AppColors.navy, fontSize: 13))),
+                                TextButton(onPressed: _loadAdminData, child: const Text('Retry')),
+                              ],
+                            ),
+                          ),
+                        _buildStatusHeader(),
+                        const SizedBox(height: 20),
+                        _buildMetricsGrid(),
+                        const SizedBox(height: 24),
+                        _buildTabSelector(),
+                        const SizedBox(height: 16),
+                        if (_activeTabIndex == 0) _buildOverviewTab(),
+                        if (_activeTabIndex == 1) _buildDoctorsAndServicesTab(),
+                        if (_activeTabIndex == 2) _buildSosConsoleTab(),
+                        if (_activeTabIndex == 3) _buildUserDirectoryTab(),
+                      ],
+                    ),
+            ),
+          ),
+          const Positioned(
+            left: 18,
+            bottom: 24,
+            child: VoiceCommandButton(),
+          ),
+        ],
       ),
     );
   }
@@ -372,7 +650,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   }
 
   Widget _buildTabSelector() {
-    final tabs = ['Approvals & Disputes', 'SOS Safety Console', 'Users & Ledger'];
+    final tabs = [
+      'Approvals & Moderation',
+      'Doctors & Catalog',
+      'SOS Safety Console',
+      'Users & Ledger',
+    ];
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
@@ -413,17 +696,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         else
           ..._pendingCaregivers.map((cg) {
             final cgId = cg['id']?.toString() ?? '';
+            final cgName = cg['full_name']?.toString() ?? 'Caregiver';
             return Card(
               margin: const EdgeInsets.only(bottom: 10),
               child: ListTile(
-                title: Text(cg['full_name']?.toString() ?? 'Caregiver', style: const TextStyle(fontWeight: FontWeight.w800)),
+                title: Text(cgName, style: const TextStyle(fontWeight: FontWeight.w800)),
                 subtitle: Text('${cg['service_city'] ?? ''} • Status: ${cg['verification_status'] ?? 'pending'}'),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
                       icon: const Icon(Icons.close_rounded, color: AppColors.coralRed),
-                      onPressed: () => _rejectCaregiver(cgId),
+                      onPressed: () => _rejectCaregiver(cgId, cgName),
                     ),
                     IconButton(
                       icon: const Icon(Icons.check_circle_rounded, color: AppColors.mintGreen),
@@ -431,6 +715,39 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     ),
                   ],
                 ),
+              ),
+            );
+          }),
+        const SizedBox(height: 18),
+        Text(
+          'Caregiver Roster & Moderation (${_allCaregivers.length})',
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.navy),
+        ),
+        const SizedBox(height: 8),
+        if (_allCaregivers.isEmpty)
+          const Text('No registered caregivers found.', style: TextStyle(color: AppColors.textSecondary))
+        else
+          ..._allCaregivers.map((cg) {
+            final cgId = cg['id']?.toString() ?? '';
+            final cgName = cg['full_name']?.toString() ?? 'Caregiver';
+            final st = (cg['verification_status']?.toString() ?? 'pending').toLowerCase();
+            final isSuspended = st == 'suspended' || st == 'rejected';
+            return Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                title: Text(cgName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text('${cg['service_city'] ?? ''} • Status: ${st.toUpperCase()}'),
+                trailing: isSuspended
+                    ? ElevatedButton(
+                        style: ElevatedButton.styleFrom(backgroundColor: AppColors.mintGreen, foregroundColor: Colors.white),
+                        onPressed: () => _reinstateCaregiver(cgId, cgName),
+                        child: const Text('Reinstate'),
+                      )
+                    : OutlinedButton(
+                        style: OutlinedButton.styleFrom(foregroundColor: AppColors.coralRed),
+                        onPressed: () => _suspendCaregiver(cgId, cgName),
+                        child: const Text('Suspend'),
+                      ),
               ),
             );
           }),
@@ -457,6 +774,108 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                         child: const Text('Resolve'),
                       )
                     : null,
+              ),
+            );
+          }),
+        const SizedBox(height: 18),
+        Text(
+          'Recent Marketplace Bookings (${_bookings.length})',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
+        ),
+        const SizedBox(height: 8),
+        if (_bookings.isEmpty)
+          const Text('No caregiver bookings recorded yet.', style: TextStyle(color: AppColors.textSecondary))
+        else
+          ..._bookings.take(10).map((b) {
+            return Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: const Icon(Icons.calendar_today_rounded, color: AppColors.primaryBlue, size: 20),
+                title: Text(
+                  '${b['service_title'] ?? b['service_name'] ?? b['booking_type'] ?? 'Care Visit'} (${b['status'] ?? ''})',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+                subtitle: Text(
+                  'Total: INR ${b['total_amount'] ?? 0} • ${b['start_datetime'] ?? ''}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
+  Widget _buildDoctorsAndServicesTab() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Doctor Directory Verification (${_doctors.length})',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.navy),
+        ),
+        const SizedBox(height: 10),
+        if (_doctors.isEmpty)
+          const Text('No doctor profiles found.', style: TextStyle(color: AppColors.textSecondary))
+        else
+          ..._doctors.map((doc) {
+            final docId = doc['id']?.toString() ?? '';
+            final name = doc['full_name']?.toString() ?? 'Doctor';
+            final isVerified = doc['is_verified'] == true;
+            final isActive = doc['is_active'] == true;
+            return Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: ListTile(
+                title: Text(name, style: const TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: Text(
+                  '${doc['specialization'] ?? ''} • License: ${doc['medical_license_number'] ?? ''} • ${isVerified ? 'Verified' : 'Unverified'}',
+                ),
+                trailing: Wrap(
+                  spacing: 6,
+                  children: [
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: isVerified ? AppColors.warmAmber : AppColors.mintGreen,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () => _verifyDoctor(docId, name, !isVerified),
+                      child: Text(isVerified ? 'Unverify' : 'Verify'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => _toggleDoctorActive(docId, name, !isActive),
+                      child: Text(isActive ? 'Deactivate' : 'Activate'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        const SizedBox(height: 20),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              'Marketplace Services (${_services.length})',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.navy),
+            ),
+            ElevatedButton.icon(
+              onPressed: _showCreateServiceDialog,
+              icon: const Icon(Icons.add_rounded, size: 18),
+              label: const Text('New Service'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (_services.isEmpty)
+          const Text('No marketplace services configured.', style: TextStyle(color: AppColors.textSecondary))
+        else
+          ..._services.map((s) {
+            return Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: const Icon(Icons.medical_services_rounded, color: AppColors.primaryBlue),
+                title: Text(s['title']?.toString() ?? 'Service', style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text('${s['category'] ?? ''} • INR ${s['base_hourly_rate'] ?? 0}/hr'),
               ),
             );
           }),
@@ -551,6 +970,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               separatorBuilder: (_, __) => const Divider(height: 1),
               itemBuilder: (context, index) {
                 final u = _users[index];
+                final uId = u['id']?.toString() ?? '';
                 final name = u['full_name']?.toString() ?? 'User';
                 final role = u['role']?.toString() ?? '';
                 final active = u['is_active'] == true;
@@ -564,25 +984,58 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   ),
                   title: Text(name, style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.navy)),
                   subtitle: Text('${u['phone_number'] ?? ''} • Role: $role', style: const TextStyle(fontSize: 12)),
-                  trailing: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: active ? AppColors.mintGreen.withAlpha(30) : Colors.grey.withAlpha(30),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      active ? 'Active' : 'Inactive',
-                      style: TextStyle(
-                        color: active ? const Color(0xFF1B5E20) : AppColors.textSecondary,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ),
+                  trailing: role != 'admin'
+                      ? OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: active ? AppColors.coralRed : AppColors.mintGreen,
+                          ),
+                          onPressed: () => _toggleUserActive(uId, name, !active),
+                          child: Text(active ? 'Deactivate' : 'Activate'),
+                        )
+                      : Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: AppColors.mintGreen.withAlpha(30),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Text(
+                            'Admin',
+                            style: TextStyle(
+                              color: Color(0xFF1B5E20),
+                              fontWeight: FontWeight.w700,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
                 );
               },
             ),
           ),
+        const SizedBox(height: 18),
+        Text(
+          'Payment Transactions (${_payments.length})',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.navy),
+        ),
+        const SizedBox(height: 8),
+        if (_payments.isEmpty)
+          const Text('No payment transactions recorded yet.', style: TextStyle(color: AppColors.textSecondary))
+        else
+          ..._payments.take(10).map((p) {
+            return Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                leading: const Icon(Icons.payments_rounded, color: AppColors.mintGreen, size: 20),
+                title: Text(
+                  'INR ${p['amount'] ?? p['amount_inr'] ?? 0} • ${p['status'] ?? ''}',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+                subtitle: Text(
+                  '${p['gateway_provider'] ?? 'razorpay'} • ${p['gateway_order_id'] ?? p['id'] ?? ''}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            );
+          }),
       ],
     );
   }

@@ -12,10 +12,10 @@ class FakeHealthApiService implements HealthApiService {
   int sosCallCount = 0;
 
   @override
-  Future<List<SOSContactModel>> fetchEmergencyContacts() async => [];
+  Future<List<SOSContactModel>> fetchEmergencyContacts({String seniorId = 'me'}) async => [];
 
   @override
-  Future<List<Map<String, dynamic>>> fetchSOSHistory() async => [];
+  Future<List<Map<String, dynamic>>> fetchSOSHistory({String seniorId = 'me'}) async => [];
 
   @override
   Future<Map<String, dynamic>> triggerSOS({

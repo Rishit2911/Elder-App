@@ -59,6 +59,10 @@ class HospitalModel {
   final String address;
   final String distance;
   final String emergencyPhone;
+  final double? latitude;
+  final double? longitude;
+  final String? sourceProvider;
+  final bool? emergencyVerified;
   final bool hasIcu;
   final bool is24x7;
   final double rating;
@@ -69,6 +73,10 @@ class HospitalModel {
     required this.address,
     required this.distance,
     required this.emergencyPhone,
+    this.latitude,
+    this.longitude,
+    this.sourceProvider,
+    this.emergencyVerified,
     this.hasIcu = true,
     this.is24x7 = true,
     this.rating = 4.8,
@@ -85,6 +93,12 @@ class DoctorModel {
   final String availableTime;
   final double rating;
   final String phone;
+  final double? latitude;
+  final double? longitude;
+  final double? distanceKm;
+  final String? sourceProvider;
+  final bool canBookInApp;
+  final bool isPlatformVerified;
 
   const DoctorModel({
     required this.id,
@@ -96,6 +110,12 @@ class DoctorModel {
     required this.availableTime,
     required this.rating,
     required this.phone,
+    this.latitude,
+    this.longitude,
+    this.distanceKm,
+    this.sourceProvider,
+    this.canBookInApp = true,
+    this.isPlatformVerified = true,
   });
 }
 

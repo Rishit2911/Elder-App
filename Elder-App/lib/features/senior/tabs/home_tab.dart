@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../data/models/medicine_model.dart';
-import '../../../data/repositories/app_mock_data.dart';
+import '../../../data/services/api_service.dart';
+import '../../../data/services/auth_api_service.dart';
+import '../../../data/services/health_api_service.dart';
+import '../../../data/services/step_tracking_service.dart';
 import '../medicines/medicines_screen.dart';
 import '../medicines/widgets/transparent_bottle_widget.dart';
 import '../doctor/doctor_consultation_screen.dart';
@@ -10,7 +15,9 @@ import '../hospitals/nearby_hospitals_screen.dart';
 import '../assistant/ai_assistant_screen.dart';
 import '../profile/senior_settings_screen.dart';
 import '../health_records/health_records_screen.dart';
+import '../walking_history_screen.dart';
 import '../../emergency/emergency_sos_screen.dart';
+import '../../notifications/notifications_activity_screen.dart';
 
 class HomeTab extends StatefulWidget {
   final ValueChanged<int>? onNavigateTab;
@@ -25,12 +32,107 @@ class HomeTab extends StatefulWidget {
 }
 
 class _HomeTabState extends State<HomeTab> {
-  late List<MedicineModel> medicines;
+  final AuthApiService _auth = AuthApiService();
+  final HealthApiService _healthApi = HealthApiService();
+  final ApiService _api = ApiService();
+  final StepTrackingService _stepService = StepTrackingService();
+
+  StreamSubscription<int>? _stepSubscription;
+
+  List<MedicineModel> medicines = [];
+  int _familyCount = 0;
+  String _bpValue = '--';
+  String _bpStatus = 'Not recorded';
+  String _sugarValue = '--';
+  String _sugarStatus = 'Not recorded';
+  String _heartValue = '--';
+  String _heartStatus = 'Not recorded';
+  int _currentSteps = 0;
+  int _dailyGoal = 10000;
 
   @override
   void initState() {
     super.initState();
-    medicines = AppMockData.initialThreeBottles;
+    _loadDashboardData();
+    _initStepService();
+  }
+
+  @override
+  void dispose() {
+    _stepSubscription?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _initStepService() async {
+    _stepSubscription = _stepService.stepCountStream.listen((steps) {
+      if (mounted) {
+        setState(() {
+          _currentSteps = steps;
+        });
+      }
+    });
+    await _stepService.init();
+    // Get the daily goal from the service
+    if (mounted) {
+      setState(() {
+        _dailyGoal = _stepService.dailyGoal;
+      });
+    }
+  }
+
+  Future<void> _loadDashboardData() async {
+    if (!_auth.isAuthenticated) return;
+    try {
+      final medsFuture = _healthApi.fetchMedicines().catchError((_) => <MedicineModel>[]);
+      final recFuture = _api.getHealthRecords('me').catchError((_) => <String, dynamic>{});
+      final famFuture = _api.getFamilyLinks().catchError((_) => <String, dynamic>{});
+
+      final results = await Future.wait([medsFuture, recFuture, famFuture]);
+      if (!mounted) return;
+
+      final loadedMeds = results[0] as List<MedicineModel>;
+      final recJson = results[1] as Map<String, dynamic>;
+      final famJson = results[2] as Map<String, dynamic>;
+
+      final items = (recJson['items'] ?? recJson['records'] ?? []) as List;
+      String nextBp = '--';
+      String nextBpStatus = 'Not recorded';
+      String nextSugar = '--';
+      String nextSugarStatus = 'Not recorded';
+      String nextHeart = '--';
+      String nextHeartStatus = 'Not recorded';
+      if (items.isNotEmpty) {
+        final latest = items.first as Map<String, dynamic>;
+        final sys = latest['bp_systolic'] ?? latest['vital_bp_systolic'];
+        final dia = latest['bp_diastolic'] ?? latest['vital_bp_diastolic'];
+        if (sys != null && dia != null) {
+          nextBp = '$sys/$dia';
+          nextBpStatus = 'Recorded';
+        }
+        final glucose = latest['blood_glucose'] ?? latest['vital_blood_glucose'];
+        if (glucose != null) {
+          nextSugar = '$glucose';
+          nextSugarStatus = 'Recorded';
+        }
+        final hr = latest['heart_rate'] ?? latest['vital_heart_rate'];
+        if (hr != null) {
+          nextHeart = '$hr';
+          nextHeartStatus = 'Recorded';
+        }
+      }
+
+      final famList = (famJson['links'] ?? famJson['relationships'] ?? famJson['data'] ?? []) as List;
+      setState(() {
+        medicines = loadedMeds;
+        _familyCount = famList.length;
+        _bpValue = nextBp;
+        _bpStatus = nextBpStatus;
+        _sugarValue = nextSugar;
+        _sugarStatus = nextSugarStatus;
+        _heartValue = nextHeart;
+        _heartStatus = nextHeartStatus;
+      });
+    } catch (_) {}
   }
 
   @override
@@ -185,10 +287,12 @@ class _HomeTabState extends State<HomeTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'नमस्ते दादाजी',
-                style: TextStyle(
-                  fontSize: 24,
+              Text(
+                _auth.currentUser?.fullName.isNotEmpty == true
+                    ? 'नमस्ते, ${_auth.currentUser!.fullName}'
+                    : 'नमस्ते दादाजी',
+                style: const TextStyle(
+                  fontSize: 22,
                   fontWeight: FontWeight.w900,
                   color: AppColors.navy,
                 ),
@@ -206,7 +310,7 @@ class _HomeTabState extends State<HomeTab> {
                   ),
                   const SizedBox(width: 6),
                   const Text(
-                    'Feeling healthy & active today',
+                    'SeniorCare Daily Dashboard',
                     style: TextStyle(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w600,
@@ -216,6 +320,20 @@ class _HomeTabState extends State<HomeTab> {
                 ],
               ),
             ],
+          ),
+        ),
+        IconButton(
+          onPressed: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const NotificationsActivityScreen()),
+            );
+          },
+          tooltip: 'Notifications & Activity',
+          icon: const Icon(
+            Icons.notifications_none_rounded,
+            color: AppColors.primaryBlue,
+            size: 28,
           ),
         ),
         IconButton(
@@ -347,22 +465,26 @@ class _HomeTabState extends State<HomeTab> {
                   ),
                 ),
                 const SizedBox(width: 14),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'My Family (4 Members)',
-                        style: TextStyle(
+                        _familyCount > 0
+                            ? 'My Family ($_familyCount Linked)'
+                            : 'Family Connections',
+                        style: const TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w900,
                           color: AppColors.navy,
                         ),
                       ),
-                      SizedBox(height: 4),
+                      const SizedBox(height: 4),
                       Text(
-                        'Rajesh & Priya active • Tap to view all',
-                        style: TextStyle(
+                        _familyCount > 0
+                            ? 'Tap to view linked family & alerts'
+                            : 'Tap to invite or pair family members',
+                        style: const TextStyle(
                           fontSize: 13,
                           color: AppColors.textSecondary,
                         ),
@@ -419,45 +541,59 @@ class _HomeTabState extends State<HomeTab> {
                 ],
               ),
               TextButton.icon(
-                onPressed: () {
-                  Navigator.push(
+                onPressed: () async {
+                  await Navigator.push(
                     context,
                     MaterialPageRoute(builder: (_) => const MedicinesScreen()),
                   );
+                  _loadDashboardData();
                 },
                 icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                label: const Text('Manage (3 Bottles)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                label: Text('Manage (${medicines.length})', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
               ),
             ],
           ),
 
           const SizedBox(height: 10),
 
-          // REQUIREMENT 8: "Design a dedicated medicine-management interface containing exactly three separate transparent medicine bottles."
-          // Display the 3 transparent medicine containers right on the dashboard!
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: List.generate(medicines.length, (index) {
-              final med = medicines[index];
-              return Expanded(
-                child: Padding(
-                  padding: EdgeInsets.only(
-                    right: index < medicines.length - 1 ? 8.0 : 0.0,
+          if (medicines.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.background,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Text(
+                'No medicines added yet. Tap Manage to add prescriptions cleanly.',
+                style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+              ),
+            )
+          else
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: List.generate(medicines.take(3).length, (index) {
+                final med = medicines[index];
+                return Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      right: index < medicines.take(3).length - 1 ? 8.0 : 0.0,
+                    ),
+                    child: TransparentBottleWidget(
+                      medicine: med,
+                      isSelected: false,
+                      onTap: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const MedicinesScreen()),
+                        );
+                        _loadDashboardData();
+                      },
+                    ),
                   ),
-                  child: TransparentBottleWidget(
-                    medicine: med,
-                    isSelected: false,
-                    onTap: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const MedicinesScreen()),
-                      );
-                    },
-                  ),
-                ),
-              );
-            }),
-          ),
+                );
+              }),
+            ),
         ],
       ),
     );
@@ -669,6 +805,9 @@ class _HomeTabState extends State<HomeTab> {
   }
 
   Widget _buildHealthTrackerSection(BuildContext context) {
+    // Calculate step progress percentage
+    final stepProgress = _dailyGoal > 0 ? (_currentSteps / _dailyGoal).clamp(0.0, 1.0) : 0.0;
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -705,9 +844,12 @@ class _HomeTabState extends State<HomeTab> {
               ),
               TextButton(
                 onPressed: () {
-                  widget.onNavigateTab?.call(2); // Insights tab
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const WalkingHistoryScreen()),
+                  );
                 },
-                child: const Text('View Insights', style: TextStyle(fontWeight: FontWeight.w700)),
+                child: const Text('View History', style: TextStyle(fontWeight: FontWeight.w700)),
               ),
             ],
           ),
@@ -717,10 +859,10 @@ class _HomeTabState extends State<HomeTab> {
               Expanded(
                 child: _buildHealthTile(
                   title: 'Blood Pressure',
-                  value: '120/80',
+                  value: _bpValue,
                   unit: 'mmHg',
-                  status: 'Normal',
-                  statusColor: AppColors.mintGreen,
+                  status: _bpStatus,
+                  statusColor: _bpValue == '--' ? AppColors.textSecondary : AppColors.mintGreen,
                   icon: Icons.favorite_rounded,
                   iconColor: const Color(0xFFFF5D7D),
                   bgColor: const Color(0xFFFFF0F3),
@@ -730,10 +872,10 @@ class _HomeTabState extends State<HomeTab> {
               Expanded(
                 child: _buildHealthTile(
                   title: 'Blood Sugar',
-                  value: '110',
+                  value: _sugarValue,
                   unit: 'mg/dL',
-                  status: 'Fasting',
-                  statusColor: AppColors.primaryBlue,
+                  status: _sugarStatus,
+                  statusColor: _sugarValue == '--' ? AppColors.textSecondary : AppColors.primaryBlue,
                   icon: Icons.water_drop_rounded,
                   iconColor: const Color(0xFF3B82F6),
                   bgColor: const Color(0xFFEFF6FF),
@@ -747,10 +889,10 @@ class _HomeTabState extends State<HomeTab> {
               Expanded(
                 child: _buildHealthTile(
                   title: 'Heart Rate',
-                  value: '72',
+                  value: _heartValue,
                   unit: 'bpm',
-                  status: 'Resting',
-                  statusColor: AppColors.mintGreen,
+                  status: _heartStatus,
+                  statusColor: _heartValue == '--' ? AppColors.textSecondary : AppColors.mintGreen,
                   icon: Icons.speed_rounded,
                   iconColor: const Color(0xFF10B981),
                   bgColor: const Color(0xFFECFDF5),
@@ -759,14 +901,14 @@ class _HomeTabState extends State<HomeTab> {
               const SizedBox(width: 10),
               Expanded(
                 child: _buildHealthTile(
-                  title: 'Oxygen SpO2',
-                  value: '98',
-                  unit: '%',
-                  status: 'Optimal',
-                  statusColor: AppColors.cyanAccent,
-                  icon: Icons.air_rounded,
-                  iconColor: const Color(0xFF06B6D4),
-                  bgColor: const Color(0xFFECFEFF),
+                  title: 'Steps Walked',
+                  value: '$_currentSteps',
+                  unit: 'steps',
+                  status: _bpValue == '--' ? 'Active' : '${(stepProgress * 100).round()}%',
+                  statusColor: stepProgress >= 1.0 ? AppColors.mintGreen : AppColors.primaryBlue,
+                  icon: Icons.directions_walk,
+                  iconColor: const Color(0xFF4CAF50),
+                  bgColor: const Color(0xFFE8F5E9),
                 ),
               ),
             ],

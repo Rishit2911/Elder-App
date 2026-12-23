@@ -294,19 +294,25 @@ async def create_senior_medicine(
     resolved_id = await _resolve_senior_id(senior_id, current_user, db)
     await check_senior_rebac_access(resolved_id, module="medicines", required_level="full_management", user=current_user, db=db)
 
-    name = payload.get("name", "").strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Medicine name is required.")
+    name = str(payload.get("name", "") or "").strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=400, detail="Please enter a medicine name (at least 2 characters).")
 
-    dosage_strength = payload.get("dosage_strength", "1 tablet")
-    form = payload.get("form", "tablet")
-    meal_relation = payload.get("meal_relation", "after_meal")
-    color_code = payload.get("color_code", "#2563EB")
-    total_qty = int(payload.get("total_quantity", 30))
-    remaining_qty = int(payload.get("remaining_quantity", total_qty))
-    instructions = payload.get("instructions", "")
+    dosage_strength = str(payload.get("dosage_strength") or "1 tablet").strip() or "1 tablet"
+    form = str(payload.get("form") or "tablet").strip() or "tablet"
+    meal_relation = str(payload.get("meal_relation") or "after_meal").strip() or "after_meal"
+    color_code = str(payload.get("color_code") or "#2563EB").strip() or "#2563EB"
+    try:
+        total_qty = int(payload.get("total_quantity", 30))
+        remaining_qty = int(payload.get("remaining_quantity", total_qty))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Total quantity must be a valid whole number.")
+    if total_qty < 1:
+        raise HTTPException(status_code=400, detail="Total quantity must be at least 1.")
+    remaining_qty = max(0, min(total_qty, remaining_qty))
+    instructions = str(payload.get("instructions") or "").strip()
 
-    start_d = date.today()
+    start_d = datetime.now(timezone.utc).date()
     if payload.get("start_date"):
         try:
             start_d = date.fromisoformat(payload["start_date"])
@@ -337,9 +343,10 @@ async def create_senior_medicine(
     db.add(med)
     await db.flush()
 
-    schedules_data = payload.get("schedules", [{"time": "08:00:00", "dose": 1.0}])
+    schedules_data = payload.get("schedules") or [{"time": "08:00:00", "dose": 1.0}]
+    created_schedules = []
     for s_data in schedules_data:
-        t_str = s_data.get("time", "08:00:00")
+        t_str = str(s_data.get("time") or s_data.get("time_of_day") or "08:00:00")
         try:
             parts = [int(p) for p in t_str.split(":")[:3]]
             if len(parts) == 2:
@@ -351,10 +358,11 @@ async def create_senior_medicine(
         sched = MedicineSchedule(
             medicine_id=med.id,
             time_of_day=t_val,
-            dose_quantity=float(s_data.get("dose", 1.0)),
+            dose_quantity=float(s_data.get("dose") or s_data.get("dose_quantity") or 1.0),
             reminder_lead_minutes=10
         )
         db.add(sched)
+        created_schedules.append(sched)
 
     await activity_service.log_activity(
         db=db,
@@ -367,6 +375,8 @@ async def create_senior_medicine(
 
     await db.commit()
     await db.refresh(med)
+    for sched in created_schedules:
+        await db.refresh(sched)
 
     return {
         "status": "success",
@@ -375,7 +385,28 @@ async def create_senior_medicine(
             "id": str(med.id),
             "name": med.name,
             "dosage_strength": med.dosage_strength,
-            "remaining_quantity": med.remaining_quantity
+            "form": med.form,
+            "meal_relation": med.meal_relation,
+            "color_code": med.color_code or "#2563EB",
+            "remaining_quantity": med.remaining_quantity,
+            "total_quantity": med.total_quantity,
+            "start_date": med.start_date.isoformat() if med.start_date else None,
+            "end_date": med.end_date.isoformat() if med.end_date else None,
+            "instructions": med.instructions or "",
+            "is_active": med.is_active,
+            "is_taken_today": False,
+            "is_skipped_today": False,
+            "needs_refill": med.remaining_quantity <= 8,
+            "schedules": [
+                {
+                    "id": str(s.id),
+                    "time": s.time_of_day.strftime("%H:%M:%S") if hasattr(s.time_of_day, "strftime") else str(s.time_of_day),
+                    "dose": float(s.dose_quantity),
+                    "is_taken": False,
+                    "is_skipped": False,
+                }
+                for s in created_schedules
+            ],
         }
     }
 
@@ -1183,15 +1214,12 @@ async def download_health_document_file(
     elif token:
         raw_token = token
 
-    payload = None
-    if raw_token:
-        payload = decode_access_token(raw_token)
-        if not payload and not settings.DEBUG:
-            raise HTTPException(status_code=401, detail="Invalid or expired access token")
-    elif not settings.DEBUG:
-        raise HTTPException(status_code=401, detail="Authentication token required")
-    else:
-        payload = {"sub": str(uuid.uuid4()), "role": "senior"}
+    payload = decode_access_token(raw_token) if raw_token else None
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication token missing, invalid, or expired",
+        )
 
     resolved_id = await _resolve_senior_id(senior_id, payload, db)
     await check_senior_rebac_access(resolved_id, module="health_records", required_level="view_only", user=payload, db=db)
@@ -1215,12 +1243,21 @@ async def download_health_document_file(
     except StorageDecryptionError as dec_err:
         raise HTTPException(status_code=500, detail=f"Failed to decrypt secure document: {dec_err}")
 
-    filename = os.path.basename(doc.file_path or "medical_document.pdf")
+    import re
+    raw_name = os.path.basename(doc.file_path or "medical_document.pdf")
+    filename = re.sub(r"[^A-Za-z0-9._\-]+", "_", raw_name).strip("._") or "medical_document.pdf"
+    lower_name = filename.lower()
     media_type = doc.file_mime_type or "application/pdf"
-    if filename.lower().endswith(".pdf"):
+    if lower_name.endswith(".pdf"):
         media_type = "application/pdf"
-    elif filename.lower().endswith((".png", ".jpg", ".jpeg")):
+    elif lower_name.endswith(".png"):
+        media_type = "image/png"
+    elif lower_name.endswith((".jpg", ".jpeg")):
         media_type = "image/jpeg"
+    elif lower_name.endswith(".webp"):
+        media_type = "image/webp"
+    elif lower_name.endswith(".txt"):
+        media_type = "text/plain"
 
     return Response(
         content=file_bytes,

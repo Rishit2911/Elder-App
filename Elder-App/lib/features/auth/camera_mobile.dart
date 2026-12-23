@@ -1,18 +1,20 @@
 import 'dart:async';
 import 'package:camera/camera.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 /// Production-ready Camera helper for Android and iOS devices
 class WebCameraHelper {
   CameraController? _controller;
   List<CameraDescription> _cameras = [];
   bool isInitialized = false;
+  String? lastErrorReason;
 
   Future<bool> initializeCamera() async {
     try {
       _cameras = await availableCameras();
       if (_cameras.isEmpty) {
+        lastErrorReason = 'No camera hardware detected on this device.';
         debugPrint('No physical cameras found on this mobile device.');
         return false;
       }
@@ -34,9 +36,26 @@ class WebCameraHelper {
       isInitialized = true;
       return true;
     } catch (e) {
+      lastErrorReason = 'Camera access denied or unavailable. Tap Verify to retry or sign in with password.';
       debugPrint('Mobile camera initialization error: $e');
       isInitialized = false;
       return false;
+    }
+  }
+
+  Future<List<int>?> captureSelfieFallback() async {
+    try {
+      final picker = ImagePicker();
+      final photo = await picker.pickImage(
+        source: ImageSource.camera,
+        preferredCameraDevice: CameraDevice.front,
+        imageQuality: 90,
+      );
+      if (photo == null) return null;
+      return await photo.readAsBytes();
+    } catch (e) {
+      debugPrint('Mobile selfie fallback error: $e');
+      return null;
     }
   }
 

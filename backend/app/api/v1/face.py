@@ -173,7 +173,13 @@ async def verify_face(
 
     image_bytes = await face_image.read()
     try:
-        is_match, similarity_score, liveness_score = face_service.process_and_verify(image_bytes, face_profile)
+        (
+            is_match,
+            similarity_score,
+            liveness_score,
+            matched_embedding,
+            detected_by_yunet,
+        ) = face_service.process_and_verify_detailed(image_bytes, face_profile)
     except HTTPException:
         raise
     except Exception:
@@ -182,7 +188,17 @@ async def verify_face(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Internal Server Error"
         )
-    print(f"\n[BIOMETRIC AUTH] User: {identifier} | Similarity: {similarity_score:.4f} (Threshold: {face_service.match_threshold}) | Liveness: {liveness_score:.2f} | Match: {is_match}\n", flush=True)
+    applied_threshold = (
+        face_service.sface_real_match_threshold
+        if detected_by_yunet and len(matched_embedding) == 512
+        else face_service.match_threshold
+    )
+    print(
+        f"\n[BIOMETRIC AUTH] User: {identifier} | Similarity: {similarity_score:.4f} "
+        f"(Threshold: {applied_threshold:.2f}, YuNet: {detected_by_yunet}) | "
+        f"Liveness: {liveness_score:.2f} | Match: {is_match}\n",
+        flush=True,
+    )
 
     if not is_match:
         db.add(
@@ -215,8 +231,8 @@ async def verify_face(
         )
 
     # Adaptive Rolling Biometric Template Update (Self-Learning):
-    # Blends 10% of today's verified embedding into the master template.
-    # Enables natural adaptation to aging, beards, and lighting without ever re-enrolling!
+    # Blends 10% of today's high-confidence verified embedding into the master template
+    # (or upgrades a legacy 512-D profile to active 128-D SFace) so aging/beards/lighting adapt cleanly.
     try:
         import numpy as np
         from app.core.security import decrypt_face_embedding, encrypt_face_embedding
@@ -226,26 +242,27 @@ async def verify_face(
             face_profile.encryption_tag
         )
         stored_vec = np.frombuffer(stored_raw, dtype=np.float32)
-        fresh_crop, _ = face_service.detect_face(face_service.validate_and_decode_image(image_bytes))
-        fresh_embedding = face_service.extract_embedding(fresh_crop)
-        fresh_vec = np.frombuffer(fresh_embedding, dtype=np.float32)
+        fresh_vec = np.frombuffer(matched_embedding, dtype=np.float32)
 
+        updated_bytes = None
         if len(stored_vec) == len(fresh_vec):
-            blended = 0.90 * stored_vec + 0.10 * fresh_vec
-            norm = np.linalg.norm(blended)
-            if norm > 0:
-                blended = blended / norm
-            updated_bytes = blended.astype(np.float32).tobytes()
+            if not detected_by_yunet or similarity_score >= 0.48:
+                blended = 0.90 * stored_vec + 0.10 * fresh_vec
+                norm = np.linalg.norm(blended)
+                if norm > 0:
+                    blended = blended / norm
+                updated_bytes = blended.astype(np.float32).tobytes()
         else:
             # Upgrade legacy 512-D profile to active SFace embedding
             updated_bytes = fresh_vec.tobytes()
             face_profile.model_version = face_service.active_model_version
 
-        new_c, new_iv, new_t = encrypt_face_embedding(updated_bytes)
-        face_profile.encrypted_embedding = new_c
-        face_profile.encryption_iv = new_iv
-        face_profile.encryption_tag = new_t
-        face_profile.updated_at = datetime.now(timezone.utc)
+        if updated_bytes is not None:
+            new_c, new_iv, new_t = encrypt_face_embedding(updated_bytes)
+            face_profile.encrypted_embedding = new_c
+            face_profile.encryption_iv = new_iv
+            face_profile.encryption_tag = new_t
+            face_profile.updated_at = datetime.now(timezone.utc)
     except Exception as e:
         logger.warning("Adaptive template update warning: %s", e)
 

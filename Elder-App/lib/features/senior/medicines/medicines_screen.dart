@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:timezone/timezone.dart' as tz;
 import '../../../data/models/medicine_model.dart';
 import '../../../data/services/health_api_service.dart';
+import '../../../data/services/notification_service.dart';
+import '../../../data/services/audio_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
+import '../../../core/utils/voice_navigation_helper.dart';
 import '../../../core/widgets/circular_sos_button.dart';
 import '../../../core/widgets/custom_button.dart';
 import 'widgets/transparent_bottle_widget.dart';
@@ -16,6 +20,8 @@ class MedicinesScreen extends StatefulWidget {
 
 class _MedicinesScreenState extends State<MedicinesScreen> {
   final HealthApiService _apiService = HealthApiService();
+  final NotificationService _notificationService = NotificationService();
+  final AudioService _audioService = AudioService();
 
   List<MedicineModel> medicines = [];
   List<Map<String, dynamic>> _adherenceHistory = [];
@@ -27,6 +33,62 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
   void initState() {
     super.initState();
     _loadMedicines();
+  }
+
+  // Generate a unique notification ID for a medicine
+  int _getNotificationId(String medicineId) {
+    return medicineId.hashCode.abs();
+  }
+
+  // Schedule a daily reminder notification for a medicine
+  Future<void> _scheduleMedicineReminder(MedicineModel med) async {
+    try {
+      // Parse scheduleTime (format: "HH:MM:SS")
+      final timeParts = med.scheduleTime.split(':');
+      if (timeParts.length < 2) return;
+
+      final hour = int.tryParse(timeParts[0]) ?? 8;
+      final minute = int.tryParse(timeParts[1]) ?? 0;
+
+      // Create next occurrence of this time
+      final now = DateTime.now();
+      var scheduledDate = DateTime(now.year, now.month, now.day, hour, minute);
+
+      // If the time has already passed today, schedule for tomorrow
+      if (scheduledDate.isBefore(now)) {
+        scheduledDate = scheduledDate.add(const Duration(days: 1));
+      }
+
+      final notificationId = _getNotificationId(med.id);
+
+      await _notificationService.scheduleNotification(
+        id: notificationId,
+        title: 'Medicine Reminder',
+        body: 'Time to take ${med.name} (${med.dosage})',
+        scheduledDate: scheduledDate,
+        payload: 'medicine:${med.id}',
+      );
+    } catch (e) {
+      // Silently fail - don't break the app if notification scheduling fails
+      debugPrint('Failed to schedule notification for ${med.name}: $e');
+    }
+  }
+
+  // Cancel a scheduled notification for a medicine
+  Future<void> _cancelMedicineReminder(String medicineId) async {
+    try {
+      final notificationId = _getNotificationId(medicineId);
+      await _notificationService.cancelNotification(notificationId);
+    } catch (e) {
+      debugPrint('Failed to cancel notification for $medicineId: $e');
+    }
+  }
+
+  // Schedule reminders for all medicines
+  Future<void> _scheduleAllReminders() async {
+    for (final med in medicines) {
+      await _scheduleMedicineReminder(med);
+    }
   }
 
   Future<void> _loadMedicines() async {
@@ -46,6 +108,9 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
         }
         _isLoading = false;
       });
+
+      // Schedule reminders for all loaded medicines
+      await _scheduleAllReminders();
     } catch (e) {
       setState(() {
         _errorMessage = e.toString();
@@ -124,17 +189,35 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
               backgroundColor: AppColors.primaryBlue,
               minimumSize: const Size(110, 42),
             ),
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Refill request notified to family & pharmacy!'),
-                  backgroundColor: AppColors.primaryBlue,
-                  behavior: SnackBarBehavior.floating,
-                ),
-              );
+              final newTotal = med.remainingQuantity + 30;
+              try {
+                await _apiService.updateMedicine(med.id, {
+                  'remaining_quantity': newTotal,
+                  'total_quantity': newTotal > med.totalCapacity ? newTotal : med.totalCapacity,
+                });
+                await _loadMedicines();
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('${med.name} stock replenished (+30 doses saved).'),
+                    backgroundColor: AppColors.mintGreen,
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(e.toString().replaceFirst('Exception: ', '')),
+                    backgroundColor: AppColors.coralRed,
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              }
             },
-            child: const Text('Confirm Refill'),
+            child: const Text('Restock +30'),
           ),
         ],
       ),
@@ -153,6 +236,8 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
     String selectedForm = 'tablet';
     String selectedMeal = 'after_breakfast';
     String selectedColor = '#2563EB';
+    bool isSaving = false;
+    String? modalError;
 
     showModalBottomSheet(
       context: context,
@@ -188,7 +273,10 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                     const SizedBox(width: 12),
                     const Text('Add New Medicine', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold, color: AppColors.navy)),
                     const Spacer(),
-                    IconButton(icon: const Icon(Icons.close_rounded), onPressed: () => Navigator.pop(ctx)),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded),
+                      onPressed: isSaving ? null : () => Navigator.pop(ctx),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -196,6 +284,11 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                 // Medicine Name
                 TextField(
                   controller: nameCtrl,
+                  onChanged: (_) {
+                    if (modalError != null) {
+                      setModalState(() => modalError = null);
+                    }
+                  },
                   decoration: InputDecoration(
                     labelText: 'Medicine Name *',
                     hintText: 'e.g., Amlodipine, Paracetamol',
@@ -222,15 +315,17 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                   children: [
                     Expanded(
                       child: InkWell(
-                        onTap: () async {
-                          final t = await showTimePicker(
-                            context: ctx,
-                            initialTime: selectedTime,
-                          );
-                          if (t != null) {
-                            setModalState(() => selectedTime = t);
-                          }
-                        },
+                        onTap: isSaving
+                            ? null
+                            : () async {
+                                final t = await showTimePicker(
+                                  context: ctx,
+                                  initialTime: selectedTime,
+                                );
+                                if (t != null) {
+                                  setModalState(() => selectedTime = t);
+                                }
+                              },
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
                           decoration: BoxDecoration(
@@ -242,7 +337,7 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                               const Icon(Icons.access_time_rounded, color: AppColors.primaryBlue, size: 20),
                               const SizedBox(width: 8),
                               Text(
-                                '${selectedTime.format(context)}',
+                                selectedTime.format(ctx),
                                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                               ),
                             ],
@@ -265,9 +360,11 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                           DropdownMenuItem(value: 'bedtime', child: Text('Bedtime')),
                           DropdownMenuItem(value: 'empty_stomach', child: Text('Empty Stomach')),
                         ],
-                        onChanged: (val) {
-                          if (val != null) setModalState(() => selectedMeal = val);
-                        },
+                        onChanged: isSaving
+                            ? null
+                            : (val) {
+                                if (val != null) setModalState(() => selectedMeal = val);
+                              },
                       ),
                     ),
                   ],
@@ -302,9 +399,11 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                           DropdownMenuItem(value: 'syrup', child: Text('Syrup')),
                           DropdownMenuItem(value: 'injection', child: Text('Injection')),
                         ],
-                        onChanged: (val) {
-                          if (val != null) setModalState(() => selectedForm = val);
-                        },
+                        onChanged: isSaving
+                            ? null
+                            : (val) {
+                                if (val != null) setModalState(() => selectedForm = val);
+                              },
                       ),
                     ),
                   ],
@@ -336,7 +435,33 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                 ),
-                const SizedBox(height: 20),
+
+                if (modalError != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFFFCA5A5)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.error_outline_rounded, color: Colors.red, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            modalError!,
+                            style: const TextStyle(color: Color(0xFF991B1B), fontSize: 13, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 16),
 
                 // Save Button
                 SizedBox(
@@ -347,50 +472,79 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                       backgroundColor: AppColors.primaryBlue,
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     ),
-                    onPressed: () async {
-                      if (nameCtrl.text.trim().isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Please enter medicine name'), backgroundColor: Colors.red),
-                        );
-                        return;
-                      }
+                    onPressed: isSaving
+                        ? null
+                        : () async {
+                            final medName = nameCtrl.text.trim();
+                            final medDosage = dosageCtrl.text.trim();
+                            final parsedQty = int.tryParse(qtyCtrl.text.trim());
 
-                      final qty = int.tryParse(qtyCtrl.text.trim()) ?? 30;
-                      final hStr = selectedTime.hour.toString().padLeft(2, '0');
-                      final mStr = selectedTime.minute.toString().padLeft(2, '0');
-                      final timeStr = '$hStr:$mStr:00';
+                            if (medName.length < 2) {
+                              setModalState(() => modalError = 'Please enter the medicine name (at least 2 characters).');
+                              return;
+                            }
+                            if (medDosage.isEmpty) {
+                              setModalState(() => modalError = 'Please enter the dosage strength (e.g., 1 tablet).');
+                              return;
+                            }
+                            if (parsedQty == null || parsedQty < 1) {
+                              setModalState(() => modalError = 'Please enter a valid total quantity (1 or more).');
+                              return;
+                            }
 
-                      Navigator.pop(ctx);
-                      try {
-                        await _apiService.addMedicine(
-                          name: nameCtrl.text.trim(),
-                          dosageStrength: dosageCtrl.text.trim(),
-                          form: selectedForm,
-                          scheduleTime: timeStr,
-                          mealRelation: selectedMeal,
-                          colorCode: selectedColor,
-                          totalQuantity: qty,
-                          remainingQuantity: qty,
-                          instructions: instructionsCtrl.text.trim(),
-                        );
-                        await _loadMedicines();
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Added "${nameCtrl.text.trim()}" to your daily regimen!'),
-                              backgroundColor: AppColors.mintGreen,
-                            ),
-                          );
-                        }
-                      } catch (e) {
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Failed to add medicine: $e'), backgroundColor: Colors.red),
-                          );
-                        }
-                      }
-                    },
-                    child: const Text('Save Medicine', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
+                            final hStr = selectedTime.hour.toString().padLeft(2, '0');
+                            final mStr = selectedTime.minute.toString().padLeft(2, '0');
+                            final timeStr = '$hStr:$mStr:00';
+
+                            setModalState(() {
+                              isSaving = true;
+                              modalError = null;
+                            });
+
+                            try {
+                              final newMed = await _apiService.addMedicine(
+                                name: medName,
+                                dosageStrength: medDosage,
+                                form: selectedForm,
+                                scheduleTime: timeStr,
+                                mealRelation: selectedMeal,
+                                colorCode: selectedColor,
+                                totalQuantity: parsedQty,
+                                remainingQuantity: parsedQty,
+                                instructions: instructionsCtrl.text.trim(),
+                              );
+                              await _loadMedicines();
+
+                              // Schedule notification for the new medicine
+                              if (newMed != null) {
+                                await _scheduleMedicineReminder(newMed);
+                              }
+
+                              if (ctx.mounted) {
+                                Navigator.pop(ctx);
+                              }
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('Saved "$medName" to your daily medicines!'),
+                                    backgroundColor: AppColors.mintGreen,
+                                  ),
+                                );
+                              }
+                            } catch (e) {
+                              setModalState(() {
+                                isSaving = false;
+                                modalError = e.toString().replaceFirst('Exception: ', '');
+                              });
+                            }
+                          },
+                    child: isSaving
+                        ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.5),
+                          )
+                        : const Text('Save Medicine', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
                   ),
                 ),
               ],
@@ -468,12 +622,17 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
               final newQty = int.tryParse(remainingCtrl.text.trim()) ?? med.remainingQuantity;
               Navigator.pop(ctx);
               try {
+                // Cancel old notification and schedule new one after update
+                await _cancelMedicineReminder(med.id);
                 await _apiService.updateMedicine(med.id, {
                   'dosage_strength': dosageCtrl.text.trim(),
                   'remaining_quantity': newQty,
                   'instructions': instructionsCtrl.text.trim(),
                 });
                 await _loadMedicines();
+                // Reschedule notification with updated medicine data
+                final updatedMed = medicines.firstWhere((m) => m.id == med.id, orElse: () => med);
+                await _scheduleMedicineReminder(updatedMed);
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     const SnackBar(content: Text('Medicine updated successfully!'), backgroundColor: AppColors.mintGreen),
@@ -518,6 +677,9 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
     if (confirm != true) return;
 
     try {
+      // Cancel the notification before deleting the medicine
+      await _cancelMedicineReminder(med.id);
+
       await _apiService.deleteMedicine(med.id);
       await _loadMedicines();
       if (mounted) {
@@ -916,14 +1078,20 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                                           child: CustomButton(
                                             label: selectedMed.isTakenToday
                                                 ? 'Marked as Taken Today'
-                                                : 'Mark as Taken',
+                                                : (selectedMed.isSkippedToday
+                                                    ? 'Skipped Today'
+                                                    : 'Mark as Taken'),
                                             icon: selectedMed.isTakenToday
                                                 ? Icons.check_circle_rounded
-                                                : Icons.check_rounded,
+                                                : (selectedMed.isSkippedToday
+                                                    ? Icons.skip_next_rounded
+                                                    : Icons.check_rounded),
                                             backgroundColor: selectedMed.isTakenToday
                                                 ? AppColors.mintGreen
-                                                : AppColors.primaryBlue,
-                                            onPressed: selectedMed.isTakenToday
+                                                : (selectedMed.isSkippedToday
+                                                    ? AppColors.warmAmber
+                                                    : AppColors.primaryBlue),
+                                            onPressed: (selectedMed.isTakenToday || selectedMed.isSkippedToday)
                                                 ? null
                                                 : () => _markAsTaken(selectedBottleIndex),
                                           ),
@@ -941,6 +1109,40 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                                         ),
                                       ],
                                     ),
+                                    if (!selectedMed.isTakenToday && !selectedMed.isSkippedToday) ...[
+                                      const SizedBox(height: 10),
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child: OutlinedButton.icon(
+                                          onPressed: () async {
+                                            try {
+                                              await _apiService.skipMedicine(
+                                                selectedMed.id,
+                                                reason: 'Skipped by user in app',
+                                              );
+                                              await _loadMedicines();
+                                              if (!mounted) return;
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                SnackBar(
+                                                  content: Text('Recorded skipped dose for ${selectedMed.name}.'),
+                                                  backgroundColor: AppColors.warmAmber,
+                                                ),
+                                              );
+                                            } catch (e) {
+                                              if (!mounted) return;
+                                              ScaffoldMessenger.of(context).showSnackBar(
+                                                SnackBar(
+                                                  content: Text(e.toString().replaceFirst('Exception: ', '')),
+                                                  backgroundColor: AppColors.coralRed,
+                                                ),
+                                              );
+                                            }
+                                          },
+                                          icon: const Icon(Icons.skip_next_rounded, size: 18),
+                                          label: const Text('Skip Today\'s Dose'),
+                                        ),
+                                      ),
+                                    ],
 
                                     const SizedBox(height: 24),
 
@@ -999,6 +1201,11 @@ class _MedicinesScreenState extends State<MedicinesScreen> {
                     ),
 
                     // Circular Floating SOS Button
+                    const Positioned(
+                      left: 18,
+                      bottom: 30,
+                      child: VoiceCommandButton(),
+                    ),
                     Positioned(
                       right: 20,
                       bottom: 30,

@@ -55,6 +55,22 @@ class HealthDocumentModel {
   final bool isFamilyShared;
   final String createdAt;
 
+  String get suggestedFilename {
+    final cleanTitle = title
+        .replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final base = cleanTitle.isNotEmpty ? cleanTitle : 'medical_document';
+    final mime = fileMimeType.toLowerCase();
+    final pathLower = filePath.toLowerCase();
+    if (mime.contains('png') || pathLower.endsWith('.png')) return '$base.png';
+    if (mime.contains('webp') || pathLower.endsWith('.webp')) return '$base.webp';
+    if (mime.contains('jpeg') || mime.contains('jpg') || pathLower.endsWith('.jpg') || pathLower.endsWith('.jpeg')) {
+      return '$base.jpg';
+    }
+    if (mime.contains('text/plain') || pathLower.endsWith('.txt')) return '$base.txt';
+    return '$base.pdf';
+  }
+
   HealthDocumentModel({
     required this.id,
     required this.title,

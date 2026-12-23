@@ -10,6 +10,8 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.permissions import check_senior_rebac_access
+from app.models.appointments import DoctorAppointment
+from app.models.communication import Notification
 from app.models.users import User, SeniorProfile, DoctorProfile, CaregiverProfile, FamilyProfile
 from app.models.healthcare import (
     Medicine, MedicineSchedule, MedicineLog, HealthRecord, HealthDocumentRecord
@@ -92,6 +94,47 @@ AI_TOOL_DEFINITIONS = [
         "function": {
             "name": "get_doctor_contact",
             "description": "Look up contact details, clinic hours, and phone numbers for doctors and clinics.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "doctor_name": {
+                        "type": "string",
+                        "description": "Optional doctor full or partial name to filter by"
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_upcoming_appointments",
+            "description": "Retrieve upcoming scheduled clinic or home doctor appointments for the senior.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_missed_doses",
+            "description": "Check today's missed, skipped, pending, and next due medicine doses for the senior.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_notifications_summary",
+            "description": "Retrieve the user's recent unread and read care alerts and notifications.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -280,9 +323,13 @@ async def execute_get_health_document_summary(
     except Exception as e:
         return {"error": f"Permission denied: {str(e)}"}
 
+    filters = [HealthDocumentRecord.senior_id == senior_id]
+    if getattr(user, "role", "") in ("family", "family_member"):
+        filters.append(HealthDocumentRecord.is_family_shared == True)
+
     stmt = (
         select(HealthDocumentRecord)
-        .where(HealthDocumentRecord.senior_id == senior_id)
+        .where(*filters)
         .order_by(HealthDocumentRecord.document_date.desc())
         .limit(3)
     )
@@ -357,14 +404,19 @@ async def execute_get_upcoming_bookings(
 async def execute_get_doctor_contact(
     db: AsyncSession,
     user: User,
-    senior_id: uuid.UUID
+    senior_id: uuid.UUID,
+    doctor_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Retrieve doctor directory and clinic contacts."""
     stmt = (
         select(DoctorProfile)
         .where(DoctorProfile.is_active == True)
-        .limit(5)
     )
+    if doctor_name and doctor_name.strip():
+        clean_doc = doctor_name.strip().lstrip("Dr.").strip()
+        if clean_doc:
+            stmt = stmt.where(DoctorProfile.full_name.ilike(f"%{clean_doc}%"))
+    stmt = stmt.limit(5)
     doctors = (await db.execute(stmt)).scalars().all()
 
     doc_list = []
@@ -384,6 +436,114 @@ async def execute_get_doctor_contact(
         "senior_id": str(senior_id),
         "doctors": doc_list,
         "summary": f"Found {len(doc_list)} registered doctor(s) available for consultation."
+    }
+
+
+async def execute_get_upcoming_appointments(
+    db: AsyncSession,
+    user: User,
+    senior_id: uuid.UUID
+) -> Dict[str, Any]:
+    """Retrieve scheduled clinic or home doctor appointments for the senior."""
+    try:
+        await check_senior_rebac_access(senior_id, "health_records", "view_only", user, db)
+    except HTTPException as e:
+        return {"error": f"Permission denied: {e.detail}"}
+    except Exception as e:
+        return {"error": f"Permission denied: {str(e)}"}
+
+    stmt = (
+        select(DoctorAppointment, DoctorProfile)
+        .outerjoin(DoctorProfile, DoctorProfile.id == DoctorAppointment.doctor_id)
+        .where(
+            DoctorAppointment.senior_id == senior_id,
+            DoctorAppointment.status.in_(["scheduled", "rescheduled"]),
+        )
+        .order_by(DoctorAppointment.scheduled_time.asc())
+        .limit(5)
+    )
+    rows = (await db.execute(stmt)).all()
+    appts = []
+    for appt, doc in rows:
+        appts.append({
+            "appointment_id": str(appt.id),
+            "doctor_id": str(appt.doctor_id),
+            "doctor_name": doc.full_name if doc else "Consulting Physician",
+            "specialization": doc.specialization if doc else None,
+            "clinic_address": doc.clinic_address if doc else None,
+            "contact_phone": doc.contact_phone if doc else None,
+            "appointment_type": appt.appointment_type,
+            "scheduled_time": appt.scheduled_time.isoformat() if appt.scheduled_time else None,
+            "status": appt.status,
+            "reason": appt.reason_for_consultation,
+        })
+
+    return {
+        "senior_id": str(senior_id),
+        "upcoming_count": len(appts),
+        "appointments": appts,
+        "next_appointment": appts[0] if appts else None,
+        "summary": f"{len(appts)} upcoming doctor appointment(s) scheduled."
+    }
+
+
+async def execute_get_missed_doses(
+    db: AsyncSession,
+    user: User,
+    senior_id: uuid.UUID
+) -> Dict[str, Any]:
+    """Check today's missed, skipped, pending, and next due doses."""
+    base = await execute_get_today_medicines(db, user, senior_id)
+    if base.get("error"):
+        return base
+
+    schedules = base.get("schedules", [])
+    missed = [s for s in schedules if s.get("status") == "missed"]
+    skipped = [s for s in schedules if s.get("status") == "skipped"]
+    pending = [s for s in schedules if s.get("status") == "pending"]
+    now_hhmm = datetime.now(timezone.utc).strftime("%H:%M")
+    due_next = next((s for s in pending if s.get("time_of_day", "99:99") >= now_hhmm), pending[0] if pending else None)
+
+    return {
+        "senior_id": str(senior_id),
+        "missed_count": len(missed),
+        "skipped_count": len(skipped),
+        "pending_count": len(pending),
+        "missed_doses": missed,
+        "pending_doses": pending,
+        "next_due": due_next,
+        "schedules": schedules,
+    }
+
+
+async def execute_get_notifications_summary(
+    db: AsyncSession,
+    user: User,
+    senior_id: uuid.UUID
+) -> Dict[str, Any]:
+    """Fetch recent notifications belonging strictly to the authenticated user."""
+    stmt = (
+        select(Notification)
+        .where(Notification.user_id == user.id)
+        .order_by(Notification.sent_at.desc())
+        .limit(8)
+    )
+    rows = (await db.execute(stmt)).scalars().all()
+    unread = sum(1 for n in rows if not n.is_read)
+    return {
+        "user_id": str(user.id),
+        "unread_count": unread,
+        "notifications": [
+            {
+                "id": str(n.id),
+                "title": n.title,
+                "body": n.body,
+                "category": n.category,
+                "is_read": n.is_read,
+                "sent_at": n.sent_at.isoformat() if n.sent_at else None,
+            }
+            for n in rows
+        ],
     }
 
 
@@ -483,13 +643,30 @@ async def execute_trigger_emergency_sos(
         metadata={"sos_id": str(sos.id), "reason": reason}
     )
 
-    # Push notification to family via FCM
+    # Persist in-app Notification rows & dispatch FCM push to senior/family
     try:
+        sp_uid = (
+            await db.execute(select(SeniorProfile.user_id).where(SeniorProfile.id == senior_id))
+        ).scalar_one_or_none()
         rel_stmt = select(FamilyRelationship.family_user_id).where(
             FamilyRelationship.senior_id == senior_id,
             FamilyRelationship.status == "active"
         )
         family_user_ids = (await db.execute(rel_stmt)).scalars().all()
+        recipient_uids = {uid for uid in family_user_ids if isinstance(uid, uuid.UUID)}
+        if isinstance(sp_uid, uuid.UUID):
+            recipient_uids.add(sp_uid)
+        for uid_target in recipient_uids:
+            db.add(
+                Notification(
+                    user_id=uid_target,
+                    title="EMERGENCY SOS ALERT!",
+                    body=f"Emergency distress alert triggered via voice assistant! Reason: {reason}",
+                    category="sos_emergency",
+                    deep_link_screen="sos",
+                    reference_entity_id=sos.id,
+                )
+            )
         for fuid in family_user_ids:
             await fcm_service.send_to_user(
                 db=db,

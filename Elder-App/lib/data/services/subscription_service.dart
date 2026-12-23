@@ -167,6 +167,7 @@ class SubscriptionService {
         paymentId: paymentId,
         amountInr: amountInr,
         purpose: '$planName Membership',
+        gatewayProvider: 'razorpay',
         status: data['status']?.toString() ?? (verified ? 'captured' : 'pending_verification'),
       );
 
@@ -180,6 +181,133 @@ class SubscriptionService {
       }
     } catch (_) {}
     throw Exception(detail);
+  }
+
+  /// Fetch supported payment gateway readiness (Razorpay & Paytm)
+  Future<List<Map<String, dynamic>>> getPaymentProviders() async {
+    final uri = Uri.parse('$_baseUrl/payments/providers');
+    final res = await _send((h) => _client.get(uri, headers: h))
+        .timeout(const Duration(seconds: 5));
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      return List<Map<String, dynamic>>.from(data['providers'] ?? const []);
+    }
+    return const [];
+  }
+
+  /// 4b. Initiate Paytm Subscription Payment Order
+  /// Integrates with: POST /api/v1/payments/paytm/initiate
+  Future<Map<String, dynamic>> initiatePaytmPayment({
+    required String planCode,
+    required double amountInr,
+    required String billingInterval,
+    String channelId = 'WAP',
+  }) async {
+    final uri = Uri.parse('$_baseUrl/payments/paytm/initiate');
+    final body = jsonEncode({
+      'plan_code': planCode,
+      'amount_inr': amountInr,
+      'currency': 'INR',
+      'billing_interval': billingInterval,
+      'channel_id': channelId,
+    });
+
+    final res = await _send((h) => _client.post(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 10));
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    }
+    String detail = 'Paytm initiation rejected (HTTP ${res.statusCode})';
+    try {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map && decoded['detail'] != null) {
+        detail = decoded['detail'].toString();
+      }
+    } catch (_) {}
+    throw Exception(detail);
+  }
+
+  /// 4c. Server-Side Paytm Status Verification & Subscription Activation
+  /// Integrates with: POST /api/v1/payments/paytm/verify
+  Future<Map<String, dynamic>> verifyPaytmPayment({
+    required String orderId,
+    required String planCode,
+    required String planName,
+    required double amountInr,
+    String billingInterval = 'yearly',
+    Map<String, dynamic>? callbackPayload,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/payments/paytm/verify');
+    final body = jsonEncode({
+      'order_id': orderId,
+      'plan_code': planCode,
+      'amount_inr': amountInr,
+      'billing_interval': billingInterval,
+      if (callbackPayload != null && callbackPayload.isNotEmpty)
+        'callback_payload': callbackPayload,
+    });
+
+    final res = await _send((h) => _client.post(uri, headers: h, body: body))
+        .timeout(const Duration(seconds: 12));
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      final bool verified = data['is_verified'] == true && data['status'] == 'captured';
+      final String resolvedStatus = data['status']?.toString() ?? 'pending_verification';
+
+      if (verified) {
+        _activeSubscription = UserSubscriptionModel(
+          id: data['subscription_id']?.toString() ?? 'sub-${DateTime.now().millisecondsSinceEpoch}',
+          userId: _auth.currentUser?.id ?? 'usr-current',
+          planCode: planCode,
+          planName: planName,
+          priceInr: amountInr,
+          status: 'active',
+          providerName: 'paytm',
+          billingInterval: billingInterval,
+          startDate: DateTime.now(),
+          endDate: data['end_date'] != null
+              ? (DateTime.tryParse(data['end_date'].toString()) ??
+                  DateTime.now().add(Duration(days: billingInterval == 'yearly' ? 365 : 30)))
+              : DateTime.now().add(Duration(days: billingInterval == 'yearly' ? 365 : 30)),
+          autoRenew: true,
+        );
+      }
+
+      _recordTransaction(
+        orderId: orderId,
+        paymentId: data['payment_id']?.toString() ?? '',
+        amountInr: amountInr,
+        purpose: '$planName Membership',
+        gatewayProvider: 'paytm',
+        paymentMethod: data['payment_method']?.toString(),
+        status: resolvedStatus,
+      );
+      return data;
+    }
+
+    String detail = 'Paytm verification rejected by server (HTTP ${res.statusCode})';
+    try {
+      final err = jsonDecode(res.body);
+      if (err is Map && err['detail'] != null) {
+        detail = err['detail'].toString();
+      }
+    } catch (_) {}
+    throw Exception(detail);
+  }
+
+  /// Refresh active subscription entitlement from backend
+  /// Integrates with: GET /api/v1/subscriptions/entitlement & /current
+  Future<Map<String, dynamic>> checkEntitlement() async {
+    final uri = Uri.parse('$_baseUrl/subscriptions/entitlement');
+    final res = await _send((h) => _client.get(uri, headers: h))
+        .timeout(const Duration(seconds: 5));
+    try {
+      await getCurrentSubscription();
+    } catch (_) {}
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    }
+    return {'entitled': false};
   }
 
   /// 5. Cancel active subscription
@@ -289,18 +417,22 @@ class SubscriptionService {
     required double amountInr,
     required String purpose,
     required String status,
+    String gatewayProvider = 'razorpay',
+    String? paymentMethod,
   }) {
     _transactions.insert(
       0,
       PaymentTransactionModel(
         id: 'pay-tx-${DateTime.now().millisecondsSinceEpoch}',
         orderId: orderId,
-        paymentId: paymentId,
+        paymentId: paymentId.isEmpty ? null : paymentId,
         amountInr: amountInr,
         purpose: purpose,
+        gatewayProvider: gatewayProvider,
+        paymentMethod: paymentMethod,
         status: status,
         createdAt: DateTime.now(),
-        receiptUrl: 'https://api.seniorcare.health/receipts/tx-${DateTime.now().millisecondsSinceEpoch}.pdf',
+        receiptUrl: null,
       ),
     );
   }

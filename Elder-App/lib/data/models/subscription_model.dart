@@ -133,6 +133,11 @@ class UserSubscriptionModel {
   final DateTime startDate;
   final DateTime endDate;
   final bool autoRenew;
+  final String? providerName;
+  final String? providerSubscriptionId;
+  final String? mandateStatus;
+  final String paymentMode;
+  final String billingInterval;
   final List<String> features;
 
   const UserSubscriptionModel({
@@ -145,6 +150,11 @@ class UserSubscriptionModel {
     required this.startDate,
     required this.endDate,
     this.autoRenew = true,
+    this.providerName,
+    this.providerSubscriptionId,
+    this.mandateStatus,
+    this.paymentMode = 'one_time',
+    this.billingInterval = 'monthly',
     this.features = const [],
   });
 
@@ -192,9 +202,21 @@ class UserSubscriptionModel {
           ? (DateTime.tryParse(map['end_date'].toString()) ?? DateTime.now())
           : DateTime.now(),
       autoRenew: map['auto_renew'] == true,
+      providerName: map['provider_name']?.toString(),
+      providerSubscriptionId: map['provider_subscription_id']?.toString(),
+      mandateStatus: map['mandate_status']?.toString(),
+      paymentMode: map['payment_mode']?.toString() ?? 'one_time',
+      billingInterval: map['billing_interval']?.toString() ?? 'monthly',
       features: (map['features'] as List<dynamic>?)?.map((e) => e.toString()).toList() ??
           const [],
     );
+  }
+
+  String? get displayProviderName {
+    final p = (providerName ?? '').trim().toLowerCase();
+    if (p == 'paytm') return 'Paytm';
+    if (p == 'razorpay') return 'Razorpay';
+    return p.isEmpty ? null : p;
   }
 
   Map<String, dynamic> toMap() {
@@ -208,6 +230,11 @@ class UserSubscriptionModel {
       'start_date': startDate.toIso8601String(),
       'end_date': endDate.toIso8601String(),
       'auto_renew': autoRenew,
+      'provider_name': providerName,
+      'provider_subscription_id': providerSubscriptionId,
+      'mandate_status': mandateStatus,
+      'payment_mode': paymentMode,
+      'billing_interval': billingInterval,
       'features': features,
     };
   }
@@ -235,42 +262,74 @@ class UserSubscriptionModel {
 /// Represents a financial transaction ledger item
 class PaymentTransactionModel {
   final String id;
+  final String? internalOrderId;
   final String orderId;
   final String? paymentId;
   final double amountInr;
   final String currency;
   final String purpose;
   final String gatewayProvider;
-  final String status; // 'created', 'captured', 'failed', 'refunded'
+  final String? paymentMethod;
+  final String paymentFlow;
+  final String? providerSubscriptionId;
+  final String? failureReason;
+  final String status; // 'created', 'pending_verification', 'captured', 'failed', 'refunded'
   final String? receiptUrl;
+  final DateTime? verifiedAt;
   final DateTime createdAt;
 
   const PaymentTransactionModel({
     required this.id,
+    this.internalOrderId,
     required this.orderId,
     this.paymentId,
     required this.amountInr,
     this.currency = 'INR',
     required this.purpose,
     this.gatewayProvider = 'razorpay',
+    this.paymentMethod,
+    this.paymentFlow = 'one_time',
+    this.providerSubscriptionId,
+    this.failureReason,
     required this.status,
     this.receiptUrl,
+    this.verifiedAt,
     required this.createdAt,
   });
 
-  bool get isSuccessful => status.toLowerCase() == 'captured' || status.toLowerCase() == 'success';
+  bool get isSuccessful => status.toLowerCase() == 'captured' || status.toLowerCase() == 'success' || status.toLowerCase() == 'paid';
+
+  String get displayProvider {
+    final p = gatewayProvider.toLowerCase();
+    if (p == 'paytm') return 'Paytm';
+    if (p == 'razorpay') return 'Razorpay';
+    if (p == 'cash' || p == 'pay_after_service') return 'Cash';
+    return gatewayProvider;
+  }
 
   factory PaymentTransactionModel.fromMap(Map<String, dynamic> map) {
     return PaymentTransactionModel(
       id: map['id']?.toString() ?? '',
+      internalOrderId: map['internal_order_id']?.toString(),
       orderId: map['gateway_order_id']?.toString() ?? map['order_id']?.toString() ?? '',
       paymentId: map['gateway_payment_id']?.toString() ?? map['payment_id']?.toString(),
-      amountInr: (map['amount_inr'] as num?)?.toDouble() ?? 0.0,
+      amountInr: (map['amount_inr'] as num?)?.toDouble() ??
+          (map['amount'] as num?)?.toDouble() ??
+          0.0,
       currency: map['currency']?.toString() ?? 'INR',
       purpose: map['purpose']?.toString() ?? 'subscription',
-      gatewayProvider: map['gateway_provider']?.toString() ?? 'razorpay',
+      gatewayProvider: map['gateway_provider']?.toString() ??
+          map['gateway']?.toString() ??
+          'razorpay',
+      paymentMethod: map['payment_method']?.toString(),
+      paymentFlow: map['payment_flow']?.toString() ?? 'one_time',
+      providerSubscriptionId: map['provider_subscription_id']?.toString(),
+      failureReason: map['failure_reason']?.toString(),
       status: map['status']?.toString() ?? 'captured',
       receiptUrl: map['receipt_url']?.toString(),
+      verifiedAt: map['verified_at'] != null
+          ? DateTime.tryParse(map['verified_at'].toString())
+          : null,
       createdAt: map['created_at'] != null
           ? (DateTime.tryParse(map['created_at'].toString()) ?? DateTime.now())
           : DateTime.now(),
@@ -280,14 +339,20 @@ class PaymentTransactionModel {
   Map<String, dynamic> toMap() {
     return {
       'id': id,
+      'internal_order_id': internalOrderId,
       'gateway_order_id': orderId,
       'gateway_payment_id': paymentId,
       'amount_inr': amountInr,
       'currency': currency,
       'purpose': purpose,
       'gateway_provider': gatewayProvider,
+      'payment_method': paymentMethod,
+      'payment_flow': paymentFlow,
+      'provider_subscription_id': providerSubscriptionId,
+      'failure_reason': failureReason,
       'status': status,
       'receipt_url': receiptUrl,
+      'verified_at': verifiedAt?.toIso8601String(),
       'created_at': createdAt.toIso8601String(),
     };
   }

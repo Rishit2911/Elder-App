@@ -2,12 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
+import '../../../core/utils/external_action_helper.dart';
 import '../../../data/models/family_member_model.dart';
-import '../../../data/repositories/app_mock_data.dart';
+import '../../../data/services/api_service.dart';
+import '../../../data/services/auth_api_service.dart';
 import '../../../data/services/health_api_service.dart';
 
 class FamilyTab extends StatefulWidget {
-  const FamilyTab({super.key});
+  final HealthApiService? apiService;
+
+  const FamilyTab({super.key, this.apiService});
 
   @override
   State<FamilyTab> createState() => _FamilyTabState();
@@ -18,7 +22,7 @@ class _FamilyTabState extends State<FamilyTab> {
   late List<SeniorProfileModel> seniors;
   int selectedSeniorIndex = 0;
 
-  final HealthApiService _apiService = HealthApiService();
+  late final HealthApiService _apiService = widget.apiService ?? HealthApiService();
   String? _pairingCode;
   bool _isLoadingCode = false;
   List<Map<String, dynamic>> _familyNotes = [];
@@ -28,15 +32,53 @@ class _FamilyTabState extends State<FamilyTab> {
   @override
   void initState() {
     super.initState();
-    members = List.from(AppMockData.familyMembers);
-    seniors = List.from(AppMockData.seniorProfiles);
+    members = [];
+    final selfName = AuthApiService().currentUser?.fullName.isNotEmpty == true
+        ? AuthApiService().currentUser!.fullName
+        : 'My Profile';
+    seniors = [SeniorProfileModel.empty(id: AuthApiService().currentUser?.id ?? '', name: selfName)];
     _loadFamilyData();
   }
 
   Future<void> _loadFamilyData() async {
+    if (!AuthApiService().isAuthenticated) return;
     _loadPairingCode();
     _loadFamilyNotes();
     _loadFamilyPhotos();
+    _loadFamilyLinks();
+  }
+
+  Future<void> _loadFamilyLinks() async {
+    try {
+      final res = await ApiService().getFamilyLinks();
+      final raw = res['links'] ?? res['relationships'] ?? res['data'] ?? [];
+      if (raw is List && mounted) {
+        setState(() {
+          members = raw.whereType<Map<String, dynamic>>().map((r) {
+            final name = r['familyName']?.toString() ??
+                r['family_member_name']?.toString() ??
+                r['full_name']?.toString() ??
+                r['relationship']?.toString() ??
+                'Family Member';
+            final rel = r['relationship']?.toString() ??
+                r['relationship_type']?.toString() ??
+                'Family';
+            return FamilyMemberModel(
+              id: r['id']?.toString() ?? '',
+              name: name,
+              relationship: RelationshipType.other,
+              customRelationship: rel,
+              phoneNumber: r['familyPhone']?.toString() ??
+                  r['phoneNumber']?.toString() ??
+                  r['phone_number']?.toString() ??
+                  '',
+              isPrimaryEmergencyContact: r['isEmergencyContact'] == true || r['is_emergency_contact'] == true,
+              connectionStatus: (r['status']?.toString() ?? 'active').toUpperCase(),
+            );
+          }).toList();
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadPairingCode() async {
@@ -207,14 +249,28 @@ class _FamilyTabState extends State<FamilyTab> {
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: AppColors.coralRed),
-            onPressed: () {
-              setState(() {
-                members.removeAt(index);
-              });
+            onPressed: () async {
               Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Family member removed.')),
-              );
+              try {
+                if (member.id.contains('-')) {
+                  await ApiService().revokeFamilyLink(member.id);
+                }
+                if (!mounted) return;
+                setState(() {
+                  members.removeAt(index);
+                });
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Family member removed.')),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(e.toString().replaceFirst('Exception: ', '')),
+                    backgroundColor: AppColors.coralRed,
+                  ),
+                );
+              }
             },
             child: const Text('Remove'),
           ),
@@ -223,52 +279,242 @@ class _FamilyTabState extends State<FamilyTab> {
     );
   }
 
+  static String _formatVisitDateLabel(DateTime d) {
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${weekdays[d.weekday - 1]}, ${d.day.toString().padLeft(2, '0')} ${months[d.month - 1]} ${d.year}';
+  }
+
+  static String _formatIsoDate(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  static String _format24hTime(TimeOfDay t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  static String _format12hTime(TimeOfDay t) {
+    final hour12 = t.hourOfPeriod == 0 ? 12 : t.hourOfPeriod;
+    final period = t.period == DayPeriod.am ? 'AM' : 'PM';
+    return '${hour12.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')} $period';
+  }
+
   void _showVisitPlannerDialog() {
-    final visitorController = TextEditingController(text: 'Rajesh Sharma');
-    final notesController = TextEditingController(text: 'Bringing Dadaji\'s favorite sweets and new reading glasses');
+    final defaultVisitor = AuthApiService().currentUser?.fullName.isNotEmpty == true
+        ? AuthApiService().currentUser!.fullName
+        : '';
+    final visitorController = TextEditingController(text: defaultVisitor);
+    final notesController = TextEditingController();
+    final now = DateTime.now();
+    DateTime selectedDate = DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
+    TimeOfDay startTime = const TimeOfDay(hour: 16, minute: 0);
+    TimeOfDay endTime = const TimeOfDay(hour: 18, minute: 0);
+    bool isSaving = false;
+    String? validationError;
 
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Plan Family Visit', style: AppTextStyles.titleMedium),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: visitorController,
-              decoration: const InputDecoration(labelText: 'Visiting Family Member'),
+      builder: (ctx) => StatefulBuilder(
+        builder: (dlgCtx, setDlgState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          title: Row(
+            children: [
+              const Expanded(
+                child: Text('Plan Family Visit', style: AppTextStyles.titleMedium),
+              ),
+              IconButton(
+                tooltip: 'Close',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                onPressed: () => Navigator.pop(dlgCtx),
+                icon: const Icon(Icons.close_rounded, color: AppColors.textSecondary),
+              ),
+            ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: visitorController,
+                  decoration: const InputDecoration(
+                    labelText: 'Visiting Family Member',
+                    hintText: 'Enter visitor name',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () async {
+                    final today = DateTime.now();
+                    final first = DateTime(today.year, today.month, today.day);
+                    final picked = await showDatePicker(
+                      context: dlgCtx,
+                      initialDate: selectedDate.isBefore(first) ? first : selectedDate,
+                      firstDate: first,
+                      lastDate: first.add(const Duration(days: 365)),
+                    );
+                    if (picked != null) {
+                      setDlgState(() {
+                        selectedDate = picked;
+                        validationError = null;
+                      });
+                    }
+                  },
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: AppColors.background,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.primaryBlue.withAlpha(80)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.calendar_today_rounded, size: 17, color: AppColors.primaryBlue),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _formatVisitDateLabel(selectedDate),
+                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.navy),
+                          ),
+                        ),
+                        const Text('Change', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primaryBlue)),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final picked = await showTimePicker(context: dlgCtx, initialTime: startTime);
+                          if (picked != null) {
+                            setDlgState(() {
+                              startTime = picked;
+                              validationError = null;
+                            });
+                          }
+                        },
+                        icon: const Icon(Icons.schedule_rounded, size: 16),
+                        label: Text('From ${_format12hTime(startTime)}', style: const TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final picked = await showTimePicker(context: dlgCtx, initialTime: endTime);
+                          if (picked != null) {
+                            setDlgState(() {
+                              endTime = picked;
+                              validationError = null;
+                            });
+                          }
+                        },
+                        icon: const Icon(Icons.schedule_outlined, size: 16),
+                        label: Text('To ${_format12hTime(endTime)}', style: const TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: notesController,
+                  decoration: const InputDecoration(
+                    labelText: 'Visit Notes / Purpose (Optional)',
+                    hintText: 'e.g., Family dinner or evening walk',
+                  ),
+                  maxLines: 2,
+                ),
+                if (validationError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    validationError!,
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.coralRed),
+                  ),
+                ],
+              ],
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: notesController,
-              decoration: const InputDecoration(labelText: 'Visit Notes / Purpose'),
-              maxLines: 2,
-            ),
-            const SizedBox(height: 10),
-            const Text(
-              'Scheduled Date: This Sunday, 04:00 PM',
-              style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dlgCtx), child: const Text('Cancel')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primaryBlue),
+              onPressed: isSaving
+                  ? null
+                  : () async {
+                      final startMinutes = startTime.hour * 60 + startTime.minute;
+                      final endMinutes = endTime.hour * 60 + endTime.minute;
+                      if (endMinutes <= startMinutes) {
+                        setDlgState(() => validationError = 'End time must be after start time.');
+                        return;
+                      }
+                      final nowLocal = DateTime.now();
+                      final startDt = DateTime(
+                        selectedDate.year,
+                        selectedDate.month,
+                        selectedDate.day,
+                        startTime.hour,
+                        startTime.minute,
+                      );
+                      if (startDt.isBefore(nowLocal.subtract(const Duration(minutes: 1)))) {
+                        setDlgState(() => validationError = 'Selected date and start time cannot be in the past.');
+                        return;
+                      }
+
+                      setDlgState(() {
+                        isSaving = true;
+                        validationError = null;
+                      });
+
+                      final visitor = visitorController.text.trim().isNotEmpty
+                          ? visitorController.text.trim()
+                          : 'Family Member';
+                      final note = notesController.text.trim();
+                      final dateLabel = _formatVisitDateLabel(selectedDate);
+                      final startLabel = _format12hTime(startTime);
+                      final endLabel = _format12hTime(endTime);
+                      final content = note.isNotEmpty
+                          ? 'Family Visit ($visitor): $dateLabel • $startLabel - $endLabel\nNotes: $note'
+                          : 'Family Visit ($visitor): $dateLabel • $startLabel - $endLabel';
+
+                      try {
+                        await _apiService.addFamilyNote(
+                          content: content,
+                          authorName: visitor,
+                          authorRole: 'Family',
+                          colorCode: '#FFF7ED',
+                          isPinned: true,
+                          notifyFamily: true,
+                          eventType: 'family_visit_planned',
+                          visitDate: _formatIsoDate(selectedDate),
+                          startTime: _format24hTime(startTime),
+                          endTime: _format24hTime(endTime),
+                        );
+                        if (dlgCtx.mounted) Navigator.pop(dlgCtx);
+                        await _loadFamilyNotes();
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Visit planned for $dateLabel ($startLabel - $endLabel) and family notified!'),
+                            backgroundColor: AppColors.mintGreen,
+                          ),
+                        );
+                      } catch (e) {
+                        if (dlgCtx.mounted) {
+                          setDlgState(() {
+                            isSaving = false;
+                            validationError = e.toString().replaceFirst('Exception: ', '');
+                          });
+                        }
+                      }
+                    },
+              child: Text(isSaving ? 'Saving...' : 'Confirm Visit'),
             ),
           ],
         ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primaryBlue),
-            onPressed: () {
-              Navigator.pop(ctx);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Visit planned and synced with Family Calendar!'),
-                  backgroundColor: AppColors.mintGreen,
-                ),
-              );
-            },
-            child: const Text('Confirm Visit'),
-          ),
-        ],
       ),
     );
   }
@@ -394,7 +640,7 @@ class _FamilyTabState extends State<FamilyTab> {
                             _isLoadingCode
                                 ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
                                 : Text(
-                                    _pairingCode ?? 'SC-849201',
+                                    _pairingCode ?? 'Unavailable',
                                     style: const TextStyle(
                                       fontSize: 22,
                                       fontWeight: FontWeight.w900,
@@ -412,18 +658,23 @@ class _FamilyTabState extends State<FamilyTab> {
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                           ),
-                          onPressed: () {
-                            final code = _pairingCode ?? 'SC-849201';
-                            Clipboard.setData(ClipboardData(text: code));
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('Pairing code $code copied to clipboard!'),
-                                backgroundColor: AppColors.mintGreen,
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.copy_rounded, size: 16),
-                          label: const Text('Copy Code', style: TextStyle(fontWeight: FontWeight.w800)),
+                          onPressed: _pairingCode == null
+                              ? _loadPairingCode
+                              : () {
+                                  final code = _pairingCode!;
+                                  Clipboard.setData(ClipboardData(text: code));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text('Pairing code $code copied to clipboard!'),
+                                      backgroundColor: AppColors.mintGreen,
+                                    ),
+                                  );
+                                },
+                          icon: Icon(_pairingCode == null ? Icons.refresh_rounded : Icons.copy_rounded, size: 16),
+                          label: Text(
+                            _pairingCode == null ? 'Retry Code' : 'Copy Code',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
                         ),
                       ],
                     ),
@@ -587,7 +838,7 @@ class _FamilyTabState extends State<FamilyTab> {
                         separatorBuilder: (_, __) => const SizedBox(width: 12),
                         itemBuilder: (ctx, i) {
                           final p = _familyPhotos[i];
-                          final url = p['image_url'] ?? '';
+                          final url = _apiService.getAuthenticatedPhotoUrl(p);
                           final title = p['title'] ?? 'Family Memory';
                           final caption = p['caption'] ?? '';
 
@@ -792,22 +1043,24 @@ class _FamilyTabState extends State<FamilyTab> {
                     child: Icon(Icons.event_available_rounded, color: Colors.white),
                   ),
                   const SizedBox(width: 14),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Family Visit Planned',
+                        const Text(
+                          'Family Visit Planner',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w800,
                             color: AppColors.navy,
                           ),
                         ),
-                        SizedBox(height: 2),
+                        const SizedBox(height: 2),
                         Text(
-                          'Rajesh & Aarav visiting this Sunday at 04:00 PM',
-                          style: TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
+                          _familyNotes.isNotEmpty
+                              ? '${_familyNotes.length} shared care note(s) synced'
+                              : 'Coordinate upcoming visits with your linked family members',
+                          style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
                         ),
                       ],
                     ),
@@ -950,8 +1203,10 @@ class _FamilyTabState extends State<FamilyTab> {
                               padding: const EdgeInsets.symmetric(vertical: 8),
                             ),
                             onPressed: () {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Calling ${member.name} (${member.phoneNumber})...')),
+                              ExternalActionHelper.launchPhoneCall(
+                                context,
+                                member.phoneNumber,
+                                contactName: member.name,
                               );
                             },
                             icon: const Icon(Icons.call_rounded, size: 16),
@@ -968,8 +1223,11 @@ class _FamilyTabState extends State<FamilyTab> {
                               padding: const EdgeInsets.symmetric(vertical: 8),
                             ),
                             onPressed: () {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Opening chat with ${member.name}...')),
+                              ExternalActionHelper.launchSmsMessage(
+                                context,
+                                member.phoneNumber,
+                                recipientName: member.name,
+                                body: 'Hello ${member.name}, checking in from SeniorCare.',
                               );
                             },
                             icon: const Icon(Icons.chat_bubble_outline_rounded, size: 16),

@@ -2,6 +2,7 @@ enum UserRole {
   senior,
   family,
   caregiver,
+  doctor,
   admin,
 }
 

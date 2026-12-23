@@ -33,6 +33,9 @@ class FakeSpeechService implements SpeechService {
   VoidCallback? onSpeakingCompleted;
 
   @override
+  VoidCallback? onListeningStopped;
+
+  @override
   Future<bool> initialize() async => !simulateMicPermissionDenied;
 
   @override

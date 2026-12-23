@@ -278,11 +278,58 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
           _buildDetailRow('Activated Date', startStr),
           const SizedBox(height: 6),
           _buildDetailRow('Renewal / Expiry Date', endStr),
+          if (sub.displayProviderName != null) ...[
+            const SizedBox(height: 6),
+            _buildDetailRow('Payment Gateway', sub.displayProviderName!),
+          ],
+          if (sub.mandateStatus != null && sub.mandateStatus!.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            _buildDetailRow('Mandate Status', sub.mandateStatus!.toUpperCase()),
+          ],
           const SizedBox(height: 6),
-          _buildDetailRow(
-            'Auto-Renew Status',
-            sub.autoRenew ? 'Enabled (Auto-renews)' : 'Disabled',
-            valueColor: sub.autoRenew ? AppColors.mintGreen : AppColors.coralRed,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Auto-Renew',
+                style: TextStyle(fontSize: 13.5, color: AppColors.textSecondary, fontWeight: FontWeight.w500),
+              ),
+              Row(
+                children: [
+                  Text(
+                    sub.autoRenew ? 'Enabled' : 'Disabled',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: sub.autoRenew ? AppColors.mintGreen : AppColors.coralRed,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Switch.adaptive(
+                    value: sub.autoRenew,
+                    onChanged: sub.isActive
+                        ? (newVal) async {
+                            try {
+                              await _subscriptionService.updateAutoRenew(
+                                subscriptionId: sub.id,
+                                autoRenew: newVal,
+                              );
+                              await _loadData();
+                            } catch (e) {
+                              if (!mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(e.toString().replaceFirst('Exception: ', '')),
+                                  backgroundColor: AppColors.coralRed,
+                                ),
+                              );
+                            }
+                          }
+                        : null,
+                  ),
+                ],
+              ),
+            ],
           ),
         ],
       ),
@@ -422,7 +469,7 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
         ),
         const SizedBox(height: 4),
         const Text(
-          'Official receipts and Razorpay financial ledger',
+          'Official receipts across Razorpay & Paytm',
           style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
         ),
         const SizedBox(height: 12),
@@ -488,20 +535,44 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
                 dateStr,
                 style: const TextStyle(fontSize: 12, color: AppColors.textLight, fontWeight: FontWeight.w500),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: tx.isSuccessful ? AppColors.mintBg : AppColors.coralLight,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  tx.status.toUpperCase(),
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    color: tx.isSuccessful ? AppColors.mintGreen : AppColors.coralRed,
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryLight,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      tx.displayProvider.toUpperCase(),
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.primaryBlue,
+                      ),
+                    ),
                   ),
-                ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: tx.isSuccessful
+                          ? AppColors.mintBg
+                          : (tx.status == 'pending_verification' ? const Color(0xFFFEF3C7) : AppColors.coralLight),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      tx.status.toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: tx.isSuccessful
+                            ? AppColors.mintGreen
+                            : (tx.status == 'pending_verification' ? AppColors.warmAmber : AppColors.coralRed),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -519,14 +590,36 @@ class _SubscriptionManagementScreenState extends State<SubscriptionManagementScr
                   visualDensity: VisualDensity.compact,
                 ),
                 onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Downloading invoice receipt for ${tx.orderId}...'),
-                      duration: const Duration(seconds: 2),
+                  showDialog(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                      title: const Text('Payment Receipt'),
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Gateway: ${tx.displayProvider}'),
+                          if (tx.paymentMethod != null) Text('Method: ${tx.paymentMethod}'),
+                          Text('Order ID: ${tx.orderId}'),
+                          if (tx.paymentId != null) Text('Payment ID: ${tx.paymentId}'),
+                          Text('Amount: INR ${tx.amountInr.toStringAsFixed(2)}'),
+                          Text('Status: ${tx.status.toUpperCase()}'),
+                          if (tx.failureReason != null && tx.failureReason!.isNotEmpty)
+                            Text('Note: ${tx.failureReason}'),
+                          Text('Date: ${DateFormat('dd MMM yyyy').format(tx.createdAt)}'),
+                        ],
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('Close'),
+                        ),
+                      ],
                     ),
                   );
                 },
-                icon: const Icon(Icons.download_rounded, size: 14, color: AppColors.primaryBlue),
+                icon: const Icon(Icons.receipt_long_rounded, size: 14, color: AppColors.primaryBlue),
                 label: const Text('Receipt', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primaryBlue)),
               ),
             ],

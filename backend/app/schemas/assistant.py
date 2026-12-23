@@ -65,7 +65,13 @@ class AssistantChatResponse(BaseModel):
     audio_tts_url: Optional[str] = None  # Legacy compatibility alias
     action_card: Optional[ActionCardResponse] = None
     action_triggered: Optional[str] = None  # Legacy compatibility alias
+    navigation_target: Optional[str] = None  # Voice-first screen routing target
     session_id: Optional[str] = None  # Frontend convenience alias
+    provider_used: Optional[str] = None
+    fallback_used: bool = False
+    requires_clarification: bool = False
+    candidate_seniors: List[Dict[str, Any]] = Field(default_factory=list)
+    tools_executed: List[str] = Field(default_factory=list)
     latency_ms: int
 
 
@@ -80,6 +86,13 @@ class VoiceQueryResponse(BaseModel):
     detected_intent: str
     audio_url: Optional[str] = None
     action_card: Optional[ActionCardResponse] = None
+    action_triggered: Optional[str] = None
+    navigation_target: Optional[str] = None
+    stt_provider: Optional[str] = None
+    is_mock_stt: Optional[bool] = None
+    provider_used: Optional[str] = None
+    fallback_used: bool = False
+    requires_clarification: bool = False
     latency_ms: int
 
 

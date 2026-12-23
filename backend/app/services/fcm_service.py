@@ -158,12 +158,19 @@ class FCMService:
             await db.execute(upd)
             await db.commit()
 
+        mode = result.get("mode")
+        status_str = (
+            "dispatched"
+            if mode == "live"
+            else ("simulated_unconfigured" if mode == "simulation" else "delivery_failed")
+        )
         return {
             "user_id": str(user_id),
-            "status": "dispatched",
-            "sent": result.get("success_count", 0),
+            "status": status_str,
+            "sent": result.get("success_count", 0) if mode == "live" else 0,
+            "simulated": result.get("success_count", 0) if mode == "simulation" else 0,
             "failed": result.get("failure_count", 0),
-            "mode": result.get("mode")
+            "mode": mode,
         }
 
     async def send_to_senior_and_family(
@@ -223,13 +230,20 @@ class FCMService:
             await db.execute(upd)
             await db.commit()
 
+        mode = result.get("mode")
+        status_str = (
+            "broadcast_completed"
+            if mode == "live"
+            else ("simulated_unconfigured" if mode == "simulation" else "delivery_failed")
+        )
         return {
-            "status": "broadcast_completed",
+            "status": status_str,
             "recipients_count": len(user_ids),
             "device_tokens_count": len(tokens),
-            "sent": result.get("success_count", 0),
+            "sent": result.get("success_count", 0) if mode == "live" else 0,
+            "simulated": result.get("success_count", 0) if mode == "simulation" else 0,
             "failed": result.get("failure_count", 0),
-            "mode": result.get("mode")
+            "mode": mode,
         }
 
 

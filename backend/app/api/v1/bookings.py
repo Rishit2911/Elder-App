@@ -1,11 +1,13 @@
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.permissions import get_current_user_payload, require_roles, resolve_user_identity
 from app.database.connection import get_db
-from app.models.users import User
+from app.models.caregivers import Service
+from app.models.users import CaregiverProfile, SeniorProfile, User
 from app.schemas.caregivers import (
     BookingActionRequest, BookingCreateRequest, BookingRescheduleRequest,
     BookingResponse, BookingStatusHistoryResponse, CaregiverVisitReportResponse,
@@ -49,10 +51,30 @@ async def list_my_bookings(
     """
     user_id = uuid.UUID(current_user["sub"])
     bookings = await booking_service.list_user_bookings(db, user_id, status_filter)
+    service_ids = list({b.service_id for b in bookings if getattr(b, "service_id", None)})
+    caregiver_ids = list({b.caregiver_id for b in bookings if getattr(b, "caregiver_id", None)})
+    svc_map = {}
+    if service_ids:
+        svcs = (await db.execute(select(Service).where(Service.id.in_(service_ids)))).scalars().all()
+        svc_map = {s.id: s.title for s in svcs}
+    cg_map = {}
+    if caregiver_ids:
+        cgs = (await db.execute(select(CaregiverProfile).where(CaregiverProfile.id.in_(caregiver_ids)))).scalars().all()
+        cg_map = {c.id: c.full_name for c in cgs}
+
+    enriched = []
+    for b in bookings:
+        item = BookingResponse.model_validate(b).model_dump()
+        svc_title = svc_map.get(getattr(b, "service_id", None), "Caregiving Service")
+        item["service_title"] = svc_title
+        item["service_name"] = svc_title
+        item["caregiver_name"] = cg_map.get(getattr(b, "caregiver_id", None), "Caregiver")
+        enriched.append(item)
+
     return {
         "success": True,
-        "count": len(bookings),
-        "bookings": bookings
+        "count": len(enriched),
+        "bookings": enriched
     }
 
 

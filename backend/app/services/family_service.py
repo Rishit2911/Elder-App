@@ -221,23 +221,43 @@ class FamilyService:
 
         for rel in relationships:
             senior_p = await db.get(SeniorProfile, rel.senior_id)
+            senior_u = await db.get(User, senior_p.user_id) if senior_p else None
             family_u = await db.get(User, rel.family_user_id)
-            family_p_stmt = select(SeniorProfile).where(SeniorProfile.user_id == rel.family_user_id)
+            from app.models.users import FamilyProfile
+            family_p = (
+                await db.execute(
+                    select(FamilyProfile).where(FamilyProfile.user_id == rel.family_user_id)
+                )
+            ).scalars().first()
+            family_display_name = (
+                family_p.full_name
+                if family_p and family_p.full_name
+                else (family_u.email or family_u.phone_number if family_u else "Family Member")
+            )
+            perm_map = {
+                p.permission_module: (p.access_level != "none")
+                for p in (rel.permissions or [])
+            }
 
             items.append(
                 FamilyLinkItem(
                     id=rel.id,
                     seniorId=rel.senior_id,
                     seniorName=senior_p.full_name if senior_p else "Senior",
+                    seniorPhone=senior_u.phone_number if senior_u else None,
                     familyUserId=rel.family_user_id,
-                    familyName=family_u.email or family_u.phone_number if family_u else "Family Member",
+                    familyName=family_display_name,
+                    familyPhone=(
+                        (family_u.phone_number if family_u else None)
+                        or (family_p.alternate_phone if family_p else None)
+                    ),
                     relationship=rel.relation_type,
                     status=rel.status,
                     isEmergencyContact=rel.is_emergency_contact,
                     isPrimaryCaregiverContact=rel.is_primary_caregiver_contact,
-                    canManageMedications=True,
-                    canViewRecords=True,
-                    canBookServices=True,
+                    canManageMedications=perm_map.get("medications", True),
+                    canViewRecords=perm_map.get("health_records", True),
+                    canBookServices=perm_map.get("caregiver_bookings", True),
                     createdAt=rel.created_at
                 )
             )

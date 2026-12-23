@@ -66,6 +66,8 @@ class RoleBadge extends StatelessWidget {
         return AppColors.familyRole;
       case UserRole.caregiver:
         return AppColors.caregiverRole;
+      case UserRole.doctor:
+        return const Color(0xFF0D9488);
       case UserRole.admin:
         return AppColors.primaryBlue;
     }
@@ -79,6 +81,8 @@ class RoleBadge extends StatelessWidget {
         return 'Family Member';
       case UserRole.caregiver:
         return 'Caregiver';
+      case UserRole.doctor:
+        return 'Doctor';
       case UserRole.admin:
         return 'Admin';
     }
@@ -92,6 +96,8 @@ class RoleBadge extends StatelessWidget {
         return Icons.family_restroom_rounded;
       case UserRole.caregiver:
         return Icons.volunteer_activism_rounded;
+      case UserRole.doctor:
+        return Icons.medical_services_rounded;
       case UserRole.admin:
         return Icons.admin_panel_settings_rounded;
     }

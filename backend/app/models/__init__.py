@@ -17,7 +17,7 @@ from app.models.communication import (
     FamilyUpdate, UpdateAttachment, Notification, NotificationPreference,
     ActivityLog, DeviceToken
 )
-from app.models.payments import SubscriptionPlan, Subscription, Payment, Review, AuditLog
+from app.models.payments import SubscriptionPlan, Subscription, Payment, PaymentWebhookEvent, Review, AuditLog
 from app.models.assistant import AIConversation, AIMessage, AIActionLog
 
 __all__ = [
@@ -66,6 +66,7 @@ __all__ = [
     "SubscriptionPlan",
     "Subscription",
     "Payment",
+    "PaymentWebhookEvent",
     "Review",
     "AuditLog",
     "AIConversation",

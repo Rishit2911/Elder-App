@@ -4,6 +4,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
 import '../../../core/utils/document_picker_helper.dart';
 import '../../../core/utils/file_viewer_helper.dart';
+import '../../../core/utils/voice_navigation_helper.dart';
 import '../../../data/models/health_record_model.dart';
 import '../../../data/services/health_api_service.dart';
 
@@ -321,6 +322,8 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
           ],
         ),
       ),
+      floatingActionButton: const VoiceCommandButton(),
+      floatingActionButtonLocation: FloatingActionButtonLocation.startFloat,
     );
   }
 
@@ -383,7 +386,7 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
     if (_documents.isEmpty) {
       return Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(28),
+          padding: const EdgeInsets.fromLTRB(28, 28, 28, 140),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -424,7 +427,7 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
     return RefreshIndicator(
       onRefresh: _loadData,
       child: ListView.separated(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 140),
         itemCount: _documents.length,
         separatorBuilder: (_, __) => const SizedBox(height: 16),
         itemBuilder: (context, index) {
@@ -702,7 +705,11 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
 
   void _downloadOrViewDocument(HealthDocumentModel doc) {
     final url = _apiService.getDocumentDownloadUrl(doc.id);
-    openDocumentFile(url, filename: '${doc.title}.pdf');
+    openDocumentFile(
+      url,
+      filename: doc.suggestedFilename,
+      context: context,
+    );
   }
 
   Future<void> _deleteDocument(HealthDocumentModel doc) async {
@@ -752,7 +759,7 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
     return RefreshIndicator(
       onRefresh: _loadData,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 140),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -831,8 +838,16 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
                     ),
                     deleteIcon: const Icon(Icons.close_rounded, size: 16, color: Colors.redAccent),
                     onDeleted: () async {
-                      await _apiService.deleteAllergyCondition(a.id);
-                      setState(() => _allergies.removeWhere((item) => item.id == a.id));
+                      try {
+                        await _apiService.deleteAllergyCondition(a.id);
+                        if (mounted) setState(() => _allergies.removeWhere((item) => item.id == a.id));
+                      } catch (e) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: Colors.redAccent),
+                          );
+                        }
+                      }
                     },
                   );
                 }).toList(),
@@ -891,8 +906,16 @@ class _HealthRecordsScreenState extends State<HealthRecordsScreen>
                     ),
                     deleteIcon: const Icon(Icons.close_rounded, size: 16, color: AppColors.navy),
                     onDeleted: () async {
-                      await _apiService.deleteAllergyCondition(c.id);
-                      setState(() => _conditions.removeWhere((item) => item.id == c.id));
+                      try {
+                        await _apiService.deleteAllergyCondition(c.id);
+                        if (mounted) setState(() => _conditions.removeWhere((item) => item.id == c.id));
+                      } catch (e) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(e.toString().replaceFirst('Exception: ', '')), backgroundColor: Colors.redAccent),
+                          );
+                        }
+                      }
                     },
                   );
                 }).toList(),

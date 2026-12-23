@@ -1,5 +1,6 @@
 import hashlib
 import re
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -15,10 +16,10 @@ from app.core.security import (
 from app.models.biometrics import Device, LoginSession, RefreshToken
 from app.models.payments import AuditLog
 from app.models.users import (
-    CaregiverProfile, FamilyProfile, SeniorProfile, User, UserConsent
+    CaregiverProfile, DoctorProfile, FamilyProfile, SeniorProfile, User, UserConsent
 )
 from app.schemas.auth import (
-    CaregiverRegisterRequest, FamilyRegisterRequest, LoginRequest,
+    CaregiverRegisterRequest, DoctorRegisterRequest, FamilyRegisterRequest, LoginRequest,
     SeniorRegisterRequest, TokenResponse, UserRegisterRequest
 )
 
@@ -97,18 +98,31 @@ class AuthService:
     async def get_user_by_identifier(db: AsyncSession, identifier: str) -> Optional[User]:
         """Find user by email or phone number using indexed columns and eager-loaded profiles."""
         clean_id = identifier.strip()
-        norm_phone = re.sub(r"[^\d+]", "", clean_id) if "@" not in clean_id else clean_id
         email_id = clean_id.lower()
+        if "@" in clean_id:
+            condition = func.lower(User.email) == email_id
+        else:
+            norm_phone = re.sub(r"[^\d+]", "", clean_id)
+            digits_only = re.sub(r"\D", "", clean_id)
+            phone_candidates = {c for c in (clean_id, norm_phone, digits_only) if c}
+            if len(digits_only) == 10:
+                phone_candidates.update({f"+91{digits_only}", f"91{digits_only}", f"0{digits_only}"})
+            elif len(digits_only) == 11 and digits_only.startswith("0"):
+                tail10 = digits_only[1:]
+                phone_candidates.update({tail10, f"+91{tail10}", f"91{tail10}"})
+            elif len(digits_only) == 12 and digits_only.startswith("91"):
+                tail10 = digits_only[2:]
+                phone_candidates.update({f"+{digits_only}", tail10, f"0{tail10}"})
+            elif digits_only and not norm_phone.startswith("+"):
+                phone_candidates.add(f"+{digits_only}")
+            condition = or_(
+                User.phone_number.in_(list(phone_candidates)),
+                func.lower(User.email) == email_id,
+            )
         stmt = (
             select(User)
             .options(*_user_profile_options())
-            .where(
-                or_(
-                    User.phone_number == clean_id,
-                    User.phone_number == norm_phone,
-                    func.lower(User.email) == email_id
-                )
-            )
+            .where(condition)
         )
         result = await db.execute(stmt)
         return result.scalars().first()
@@ -330,6 +344,67 @@ class AuthService:
         )
         db.add(audit)
 
+        await db.commit()
+        await db.refresh(user)
+        await db.refresh(profile)
+        return user, profile
+
+    @classmethod
+    async def register_doctor(
+        cls, db: AsyncSession, payload: DoctorRegisterRequest, ip_address: Optional[str] = None
+    ) -> Tuple[User, DoctorProfile]:
+        """Register a Doctor account with verified profile metadata."""
+        norm_email = _normalize_email(payload.email)
+        await cls._ensure_unique_user(db, payload.phone_number, norm_email)
+
+        existing_lic = await db.execute(
+            select(DoctorProfile).where(DoctorProfile.medical_license_number == payload.medical_license_number.strip())
+        )
+        if existing_lic.scalars().first():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Medical license number is already registered",
+            )
+
+        user = User(
+            phone_number=payload.phone_number,
+            email=norm_email,
+            hashed_password=hash_password(payload.password),
+            role="doctor",
+            is_active=True,
+            is_verified=False,
+        )
+        db.add(user)
+        await db.flush()
+
+        profile = DoctorProfile(
+            user_id=user.id,
+            full_name=payload.full_name,
+            specialization=payload.specialization,
+            medical_license_number=payload.medical_license_number.strip(),
+            qualifications=payload.qualifications,
+            hospital_affiliation=payload.hospital_affiliation,
+            consultation_fee=payload.consultation_fee,
+            clinic_address=payload.clinic_address,
+            clinic_city=payload.clinic_city,
+            clinic_locality=payload.clinic_locality,
+            contact_phone=payload.phone_number,
+            available_days=payload.available_days,
+            available_hours=payload.available_hours,
+            is_verified=False,
+            is_active=True,
+        )
+        db.add(profile)
+        db.add(
+            AuditLog(
+                actor_user_id=user.id,
+                target_entity_type="doctor_profile",
+                target_entity_id=user.id,
+                action="REGISTER_DOCTOR",
+                ip_address=ip_address,
+                details_json={"specialization": payload.specialization, "city": payload.clinic_city},
+            )
+        )
         await db.commit()
         await db.refresh(user)
         await db.refresh(profile)
@@ -561,4 +636,117 @@ class AuthService:
             action="LOGOUT"
         )
         db.add(audit)
+        await db.commit()
+
+    @classmethod
+    async def request_password_reset(
+        cls,
+        db: AsyncSession,
+        identifier: str,
+        ip_address: Optional[str] = None,
+    ) -> None:
+        """
+        Generates a single-use SHA-256 hashed password reset token (15-min TTL)
+        persisted in audit_logs. Non-enumerating when account does not exist.
+        """
+        user = await cls.get_user_by_identifier(db, identifier)
+        if not user or not user.is_active:
+            return
+
+        raw_token = f"{secrets.randbelow(900000) + 100000}"
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
+        audit = AuditLog(
+            actor_user_id=user.id,
+            target_entity_type="password_reset",
+            target_entity_id=user.id,
+            action="PASSWORD_RESET_REQUEST",
+            ip_address=ip_address,
+            details_json={
+                "token_hash": token_hash,
+                "expires_at": expires_at,
+                "used": False,
+            },
+        )
+        db.add(audit)
+        await db.commit()
+
+    @classmethod
+    async def confirm_password_reset(
+        cls,
+        db: AsyncSession,
+        identifier: str,
+        reset_token: str,
+        new_password: str,
+        ip_address: Optional[str] = None,
+    ) -> None:
+        """
+        Verifies a single-use password reset token, updates password with Argon2id,
+        marks the reset request used, and revokes active refresh tokens.
+        """
+        user = await cls.get_user_by_identifier(db, identifier)
+        if not user or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired password reset request",
+            )
+
+        res = await db.execute(
+            select(AuditLog)
+            .where(
+                AuditLog.target_entity_type == "password_reset",
+                AuditLog.target_entity_id == user.id,
+                AuditLog.action == "PASSWORD_RESET_REQUEST",
+            )
+            .order_by(AuditLog.created_at.desc())
+            .limit(5)
+        )
+        requests = res.scalars().all()
+        provided_hash = hashlib.sha256(reset_token.strip().encode("utf-8")).hexdigest()
+        now = datetime.now(timezone.utc)
+        matched_log: Optional[AuditLog] = None
+        for req_log in requests:
+            details = dict(req_log.details_json or {})
+            if details.get("used"):
+                continue
+            exp_str = details.get("expires_at")
+            if not exp_str:
+                continue
+            try:
+                exp_dt = datetime.fromisoformat(exp_str)
+            except ValueError:
+                continue
+            if exp_dt >= now and secrets.compare_digest(details.get("token_hash", ""), provided_hash):
+                matched_log = req_log
+                break
+
+        if not matched_log:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired password reset code",
+            )
+
+        updated_details = dict(matched_log.details_json or {})
+        updated_details["used"] = True
+        updated_details["used_at"] = now.isoformat()
+        matched_log.details_json = updated_details
+
+        user.hashed_password = hash_password(new_password)
+
+        # Revoke existing refresh tokens after password reset
+        rt_res = await db.execute(
+            select(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.is_revoked == False)
+        )
+        for rt in rt_res.scalars().all():
+            rt.is_revoked = True
+
+        db.add(
+            AuditLog(
+                actor_user_id=user.id,
+                target_entity_type="user",
+                target_entity_id=user.id,
+                action="PASSWORD_RESET_COMPLETED",
+                ip_address=ip_address,
+            )
+        )
         await db.commit()

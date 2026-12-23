@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
-import '../../../core/theme/app_text_styles.dart';
 import '../../../data/models/medicine_model.dart';
-import '../../../data/models/reminder_model.dart';
-import '../../../data/repositories/app_mock_data.dart';
+import '../../../data/services/auth_api_service.dart';
+import '../../../data/services/health_api_service.dart';
 import '../medicines/medicines_screen.dart';
 import '../medicines/widgets/transparent_bottle_widget.dart';
 
@@ -15,346 +14,315 @@ class RemindersTab extends StatefulWidget {
 }
 
 class _RemindersTabState extends State<RemindersTab> {
-  late List<ReminderModel> reminders;
-  late List<MedicineModel> medicineBottles;
+  final AuthApiService _auth = AuthApiService();
+  final HealthApiService _healthApi = HealthApiService();
+
+  List<MedicineModel> _medicines = [];
+  bool _isLoading = false;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    reminders = List.from(AppMockData.dailyReminders);
-    medicineBottles = AppMockData.initialThreeBottles;
+    _loadMedicines();
   }
 
-  void _toggleReminder(int index) {
+  Future<void> _loadMedicines() async {
+    if (!_auth.isAuthenticated) return;
     setState(() {
-      final item = reminders[index];
-      reminders[index] = item.copyWith(isCompleted: !item.isCompleted);
+      _isLoading = true;
+      _error = null;
     });
-
-    final updated = reminders[index];
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          updated.isCompleted
-              ? 'Great job! "${updated.title}" marked as completed.'
-              : '"${updated.title}" reset to pending.',
-        ),
-        backgroundColor: updated.isCompleted ? AppColors.mintGreen : AppColors.primaryBlue,
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    try {
+      final list = await _healthApi.fetchMedicines();
+      if (!mounted) return;
+      setState(() {
+        _medicines = list;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _isLoading = false;
+      });
+    }
   }
 
-  void _showAddReminderDialog() {
-    final titleController = TextEditingController();
-    final timeController = TextEditingController(text: '06:00 PM');
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text('Add Daily Reminder', style: AppTextStyles.titleMedium),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: titleController,
-              decoration: const InputDecoration(
-                labelText: 'Reminder Title',
-                hintText: 'e.g. Evening walk in park',
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: timeController,
-              decoration: const InputDecoration(
-                labelText: 'Scheduled Time',
-                hintText: 'e.g. 06:00 PM',
-              ),
-            ),
-            const SizedBox(height: 10),
-            const Text(
-              '[Backend: POST /api/v1/seniors/{id}/reminders]',
-              style: TextStyle(fontSize: 11, color: AppColors.textLight),
-            ),
-          ],
+  Future<void> _markTaken(MedicineModel med) async {
+    try {
+      await _healthApi.takeMedicine(med.id);
+      await _loadMedicines();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Marked "${med.name}" as taken today.'),
+          backgroundColor: AppColors.mintGreen,
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.primaryBlue),
-            onPressed: () {
-              if (titleController.text.trim().isNotEmpty) {
-                setState(() {
-                  reminders.add(
-                    ReminderModel(
-                      id: 'rem-${DateTime.now().millisecondsSinceEpoch}',
-                      title: titleController.text.trim(),
-                      description: 'Custom personal activity',
-                      time: timeController.text.trim(),
-                      type: ReminderType.custom,
-                      badgeColor: AppColors.softLavenderBg,
-                    ),
-                  );
-                });
-              }
-              Navigator.pop(ctx);
-            },
-            child: const Text('Add Reminder'),
-          ),
-        ],
-      ),
-    );
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: AppColors.coralRed,
+        ),
+      );
+    }
+  }
+
+  Future<void> _markSkipped(MedicineModel med) async {
+    try {
+      await _healthApi.skipMedicine(med.id, reason: 'Skipped from daily reminders');
+      await _loadMedicines();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Recorded skipped dose for "${med.name}".'),
+          backgroundColor: AppColors.warmAmber,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          backgroundColor: AppColors.coralRed,
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final completedCount = reminders.where((r) => r.isCompleted).length;
+    final completedCount = _medicines.where((m) => m.isTakenToday).length;
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 110),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Daily Reminders',
-                    style: TextStyle(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w900,
-                      color: AppColors.navy,
-                    ),
-                  ),
-                  SizedBox(height: 4),
-                  Text(
-                    'Never miss your medicines or routines',
-                    style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
-                  ),
-                ],
-              ),
-              IconButton(
-                style: IconButton.styleFrom(
-                  backgroundColor: AppColors.primaryLight,
-                  padding: const EdgeInsets.all(10),
-                ),
-                icon: const Icon(Icons.add_rounded, color: AppColors.primaryBlue, size: 26),
-                onPressed: _showAddReminderDialog,
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 18),
-
-          // Progress overview card
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: AppColors.cardBorder),
-            ),
-            child: Column(
+    return RefreshIndicator(
+      onRefresh: _loadMedicines,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 110),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Today\'s Progress ($completedCount of ${reminders.length} completed)',
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                      'Daily Reminders',
+                      style: TextStyle(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w900,
                         color: AppColors.navy,
                       ),
                     ),
+                    SizedBox(height: 4),
                     Text(
-                      '${((completedCount / (reminders.isEmpty ? 1 : reminders.length)) * 100).toInt()}%',
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.mintGreen,
-                      ),
+                      'Live scheduled medications synced with backend',
+                      style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: LinearProgressIndicator(
-                    value: reminders.isEmpty ? 0 : completedCount / reminders.length,
-                    minHeight: 10,
-                    backgroundColor: AppColors.background,
-                    valueColor: const AlwaysStoppedAnimation<Color>(AppColors.mintGreen),
+                IconButton(
+                  style: IconButton.styleFrom(
+                    backgroundColor: AppColors.primaryLight,
+                    padding: const EdgeInsets.all(10),
                   ),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 18),
-
-          // Medicine Bottles Section (Requirement 5: display exactly three separate medicine bottles)
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: AppColors.cardBorder),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withAlpha(8),
-                  blurRadius: 10,
-                  offset: const Offset(0, 2),
-                ),
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Row(
-                      children: [
-                        Icon(Icons.medication_liquid_rounded, color: AppColors.primaryBlue, size: 22),
-                        SizedBox(width: 8),
-                        Text(
-                          'My Medicine Bottles (3)',
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.navy,
-                          ),
-                        ),
-                      ],
-                    ),
-                    TextButton(
-                      onPressed: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => const MedicinesScreen()),
-                        );
-                      },
-                      child: const Text('Manage', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: List.generate(medicineBottles.length, (index) {
-                    final med = medicineBottles[index];
-                    return Expanded(
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          right: index < medicineBottles.length - 1 ? 8.0 : 0.0,
-                        ),
-                        child: TransparentBottleWidget(
-                          medicine: med,
-                          isSelected: false,
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(builder: (_) => const MedicinesScreen()),
-                            );
-                          },
-                        ),
-                      ),
+                  icon: const Icon(Icons.add_rounded, color: AppColors.primaryBlue, size: 26),
+                  tooltip: 'Add Medicine Schedule',
+                  onPressed: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const MedicinesScreen()),
                     );
-                  }),
+                    _loadMedicines();
+                  },
                 ),
               ],
             ),
-          ),
-
-          const SizedBox(height: 20),
-
-          ...List.generate(reminders.length, (index) {
-            final reminder = reminders[index];
-            return Container(
-              margin: const EdgeInsets.only(bottom: 12),
+            const SizedBox(height: 18),
+            Container(
+              padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: reminder.isCompleted
-                      ? AppColors.mintGreen.withAlpha(100)
-                      : AppColors.cardBorder,
-                  width: reminder.isCompleted ? 1.5 : 1.0,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withAlpha(8),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: AppColors.cardBorder),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Today\'s Adherence ($completedCount of ${_medicines.length} taken)',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.navy,
+                        ),
+                      ),
+                      Text(
+                        '${((completedCount / (_medicines.isEmpty ? 1 : _medicines.length)) * 100).toInt()}%',
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w900,
+                          color: AppColors.mintGreen,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: LinearProgressIndicator(
+                      value: _medicines.isEmpty ? 0 : completedCount / _medicines.length,
+                      minHeight: 10,
+                      backgroundColor: AppColors.background,
+                      valueColor: const AlwaysStoppedAnimation<Color>(AppColors.mintGreen),
+                    ),
                   ),
                 ],
               ),
-              child: ListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                leading: CircleAvatar(
-                  backgroundColor: reminder.isCompleted
-                      ? AppColors.mintBg
-                      : reminder.badgeColor,
-                  child: Icon(
-                    reminder.icon,
-                    color: reminder.isCompleted
-                        ? AppColors.mintGreen
-                        : AppColors.primaryBlue,
-                  ),
+            ),
+            const SizedBox(height: 18),
+            if (_isLoading)
+              const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator())),
+            if (_error != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.coralLight,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.coralRed),
                 ),
-                title: Text(
-                  reminder.title,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    color: reminder.isCompleted
-                        ? AppColors.textSecondary
-                        : AppColors.navy,
-                    decoration: reminder.isCompleted ? TextDecoration.lineThrough : null,
-                  ),
+                child: Text(_error!, style: const TextStyle(color: AppColors.navy)),
+              ),
+            if (!_isLoading && _medicines.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: AppColors.cardBorder),
                 ),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: Column(
                   children: [
-                    const SizedBox(height: 2),
-                    Text(reminder.description, style: AppTextStyles.bodySmall),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        const Icon(Icons.access_time_filled_rounded, size: 14, color: AppColors.primaryBlue),
-                        const SizedBox(width: 4),
-                        Text(
-                          reminder.time,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.primaryBlue,
-                          ),
-                        ),
-                      ],
+                    const Icon(Icons.medication_outlined, size: 40, color: AppColors.textLight),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'No medicine reminders scheduled yet.',
+                      style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.navy),
+                    ),
+                    const SizedBox(height: 10),
+                    ElevatedButton(
+                      onPressed: () async {
+                        await Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const MedicinesScreen()),
+                        );
+                        _loadMedicines();
+                      },
+                      child: const Text('Add Medicine Schedule'),
                     ),
                   ],
                 ),
-                trailing: Checkbox(
-                  value: reminder.isCompleted,
-                  activeColor: AppColors.mintGreen,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                  onChanged: (val) => _toggleReminder(index),
-                ),
+              )
+            else ...[
+              ..._medicines.map((med) {
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: med.isTakenToday ? AppColors.mintGreen.withAlpha(120) : AppColors.cardBorder,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            med.isTakenToday ? Icons.check_circle_rounded : Icons.schedule_rounded,
+                            color: med.isTakenToday ? AppColors.mintGreen : AppColors.primaryBlue,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '${med.name} (${med.dosage})',
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.navy,
+                                  ),
+                                ),
+                                Text(
+                                  '${med.scheduleTime} • ${med.timingLabel} • Stock: ${med.remainingQuantity}',
+                                  style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (!med.isTakenToday) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.mintGreen,
+                                  foregroundColor: Colors.white,
+                                ),
+                                onPressed: () => _markTaken(med),
+                                icon: const Icon(Icons.check_rounded, size: 16),
+                                label: const Text('Mark Taken'),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            OutlinedButton(
+                              onPressed: () => _markSkipped(med),
+                              child: const Text('Skip Dose'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              }),
+              const SizedBox(height: 14),
+              Row(
+                children: List.generate(_medicines.take(3).length, (i) {
+                  return Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(right: i < _medicines.take(3).length - 1 ? 8 : 0),
+                      child: TransparentBottleWidget(
+                        medicine: _medicines[i],
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const MedicinesScreen()),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
               ),
-            );
-          }),
-        ],
+            ],
+          ],
+        ),
       ),
     );
   }
 }
-

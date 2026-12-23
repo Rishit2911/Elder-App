@@ -1,7 +1,7 @@
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import Response
 
 from app.api.v1.router import api_router
 from app.core.config import settings
@@ -15,10 +15,9 @@ app = FastAPI(
     openapi_url="/openapi.json",
 )
 
-# Static files for uploaded medical documents and files
+# Ensure private storage root exists; files are served strictly via authenticated, ReBAC-protected API endpoints
 uploads_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
 os.makedirs(uploads_dir, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=uploads_dir), name="uploads")
 
 # Cross-Origin Resource Sharing (CORS) Middleware
 # Uses allow_origin_regex to support dynamic Flutter Web dev ports while allowing credentials
@@ -58,4 +57,17 @@ async def root():
         "documentation": "/docs",
         "api_v1": settings.API_V1_PREFIX
     }
+
+
+@app.get("/ca.cer", tags=["Health & Diagnostics"], include_in_schema=False)
+async def download_dev_ca_cert():
+    """Serve the local development CA certificate in DER format for iOS Safari profile trust."""
+    from run_https_mobile import detect_lan_ip, ensure_dev_tls_certs
+
+    ca_der_path, _, _ = ensure_dev_tls_certs(detect_lan_ip())
+    return Response(
+        content=ca_der_path.read_bytes(),
+        media_type="application/x-x509-ca-cert",
+        headers={"Content-Disposition": 'attachment; filename="elder-seva-ca.cer"'},
+    )
 

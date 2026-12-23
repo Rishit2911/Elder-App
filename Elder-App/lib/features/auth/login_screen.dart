@@ -78,6 +78,10 @@ class _LoginScreenState extends State<LoginScreen> {
         _identifierController.text = '+919845678901';
         _passwordController.text = 'CaregiverPass123!';
         break;
+      case UserRole.doctor:
+        _identifierController.clear();
+        _passwordController.clear();
+        break;
       case UserRole.admin:
         _identifierController.text = 'admin@seniorcare.org';
         _passwordController.text = 'AdminSecurePass123!';
@@ -293,6 +297,16 @@ class _LoginScreenState extends State<LoginScreen> {
                       role: UserRole.caregiver,
                       isSelected: _selectedRole == UserRole.caregiver,
                       onTap: () => _handleRoleChanged(UserRole.caregiver),
+                    ),
+                    RoleBadge(
+                      role: UserRole.doctor,
+                      isSelected: _selectedRole == UserRole.doctor,
+                      onTap: () => _handleRoleChanged(UserRole.doctor),
+                    ),
+                    RoleBadge(
+                      role: UserRole.admin,
+                      isSelected: _selectedRole == UserRole.admin,
+                      onTap: () => _handleRoleChanged(UserRole.admin),
                     ),
                   ],
                 ),
@@ -529,7 +543,27 @@ class _LoginScreenState extends State<LoginScreen> {
                         return null;
                       },
                     ),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: () {
+                          showDialog(
+                            context: context,
+                            builder: (_) => const ForgotPasswordDialog(),
+                          );
+                        },
+                        child: const Text(
+                          'Forgot Password?',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.primaryBlue,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
                     CustomButton(
                       label: 'Sign In with Password',
                       isLoading: _isLoading,
@@ -542,18 +576,26 @@ class _LoginScreenState extends State<LoginScreen> {
                 ]
 
                 // =============================================================
-                // ROLE SPECIFIC VIEW 2 & 3: FAMILY & CAREGIVER PASSWORD LOGIN
+                // ROLE SPECIFIC VIEWS: FAMILY, CAREGIVER, DOCTOR & ADMIN LOGIN
                 // =============================================================
                 else ...[
                   // Email / Phone Field
                   CustomTextField(
                     label: _selectedRole == UserRole.family
                         ? 'Family Mobile Number or Email'
-                        : 'Caregiver Mobile Number or Email',
+                        : (_selectedRole == UserRole.doctor
+                            ? 'Doctor Mobile Number or Email'
+                            : (_selectedRole == UserRole.admin
+                                ? 'Admin Email or Mobile Number'
+                                : 'Caregiver Mobile Number or Email')),
                     hint: 'e.g. +91 98123 45678 or name@example.com',
                     prefixIcon: _selectedRole == UserRole.family
                         ? Icons.family_restroom_rounded
-                        : Icons.badge_outlined,
+                        : (_selectedRole == UserRole.doctor
+                            ? Icons.medical_services_outlined
+                            : (_selectedRole == UserRole.admin
+                                ? Icons.admin_panel_settings_outlined
+                                : Icons.badge_outlined)),
                     controller: _identifierController,
                     keyboardType: TextInputType.emailAddress,
                     validator: (value) {
@@ -616,7 +658,11 @@ class _LoginScreenState extends State<LoginScreen> {
                   CustomButton(
                     label: _selectedRole == UserRole.family
                         ? 'Sign In to Family Dashboard'
-                        : 'Sign In to Caretaker Portal',
+                        : (_selectedRole == UserRole.doctor
+                            ? 'Sign In to Doctor Clinic Portal'
+                            : (_selectedRole == UserRole.admin
+                                ? 'Sign In to Admin Portal'
+                                : 'Sign In to Caretaker Portal')),
                     isLoading: _isLoading,
                     height: 56,
                     borderRadius: 18,

@@ -4,7 +4,7 @@ import logging
 import math
 import os
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 import cv2
 import numpy as np
 from fastapi import HTTPException, UploadFile, status
@@ -27,6 +27,9 @@ class FaceRecognitionService:
     - Vectorized Cosine Similarity evaluation
     """
 
+    MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+    MAX_DETECTION_DIM = 800
+
     def __init__(
         self,
         yunet_model_path: Optional[str] = None,
@@ -42,7 +45,7 @@ class FaceRecognitionService:
         if os.path.exists(yunet_path):
             try:
                 self.detector = cv2.FaceDetectorYN_create(
-                    yunet_path, "", (320, 320), 0.5, 0.3, 5000
+                    yunet_path, "", (320, 320), 0.55, 0.3, 5000
                 )
             except Exception as e:
                 logger.warning("YuNet load error: %s", e)
@@ -57,10 +60,13 @@ class FaceRecognitionService:
                 logger.warning("SFace load error: %s", e)
                 self.recognizer = None
 
-        # SFace Deep CNN Cosine Similarity Threshold:
-        # Benchmark: Same person across lighting/angles = 0.88 - 0.97. Different people < 0.75.
+        # OpenCV SFace official FR_COSINE threshold is 0.363 on YuNet landmark-aligned faces.
+        # Real humans across cameras, lighting, glasses, and long time gaps score ~0.42 - 0.88.
+        # Non-YuNet fallback/legacy threshold remains stricter (0.75 / 0.58).
+        self.sface_real_match_threshold = 0.38
+        self.legacy_real_match_threshold = 0.58
         self.match_threshold = 0.75
-        self.blur_threshold = 12.0  # Minimum Laplacian variance for sharpness
+        self.blur_threshold = 8.0
 
     @property
     def active_model_version(self) -> str:
@@ -74,10 +80,10 @@ class FaceRecognitionService:
                 detail="Invalid or empty image file."
             )
 
-        if len(image_bytes) > 5 * 1024 * 1024:
+        if len(image_bytes) > self.MAX_UPLOAD_BYTES:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Image file exceeds maximum allowable size (5MB)."
+                detail="Image file exceeds maximum allowable size (15MB)."
             )
 
         np_arr = np.frombuffer(image_bytes, np.uint8)
@@ -88,6 +94,119 @@ class FaceRecognitionService:
                 detail="Could not decode image. Supported formats: JPEG, PNG."
             )
         return img
+
+    def _normalize_image_scale(self, img: np.ndarray) -> np.ndarray:
+        """Normalize oversized mobile photos to YuNet's optimal detection resolution."""
+        h, w = img.shape[:2]
+        max_side = max(h, w)
+        if max_side <= self.MAX_DETECTION_DIM:
+            return img
+        scale = float(self.MAX_DETECTION_DIM) / float(max_side)
+        new_w = max(1, int(round(w * scale)))
+        new_h = max(1, int(round(h * scale)))
+        return cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+    @staticmethod
+    def _compute_box_iou(box_a: np.ndarray, box_b: np.ndarray) -> float:
+        ax1, ay1, aw, ah = [float(v) for v in box_a[:4]]
+        bx1, by1, bw, bh = [float(v) for v in box_b[:4]]
+        ax2, ay2 = ax1 + max(0.0, aw), ay1 + max(0.0, ah)
+        bx2, by2 = bx1 + max(0.0, bw), by1 + max(0.0, bh)
+
+        ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+        ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+        inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+        union = (max(0.0, aw) * max(0.0, ah)) + (max(0.0, bw) * max(0.0, bh)) - inter
+        return (inter / union) if union > 0.0 else 0.0
+
+    def _select_single_yunet_face(self, faces: np.ndarray, img_w: int, img_h: int) -> np.ndarray:
+        """
+        Select the primary senior face while ignoring tiny/low-confidence background
+        textures or duplicate anchors, and still rejecting genuinely multiple people.
+        """
+        strong_faces: List[np.ndarray] = [f for f in faces if float(f[-1]) >= 0.60]
+        if not strong_faces:
+            return max(faces, key=lambda f: float(f[-1]))
+        if len(strong_faces) == 1:
+            return strong_faces[0]
+
+        best_face = max(
+            strong_faces,
+            key=lambda f: float(f[-1]) * math.sqrt(max(1.0, float(f[2]) * float(f[3])))
+        )
+        best_w = max(1.0, float(best_face[2]))
+        best_h = max(1.0, float(best_face[3]))
+        best_area = best_w * best_h
+        best_cx = float(best_face[0]) + best_w / 2.0
+        best_cy = float(best_face[1]) + best_h / 2.0
+        img_area = float(max(1, img_w * img_h))
+        min_sep = 0.35 * max(best_w, best_h)
+
+        for other in strong_faces:
+            if other is best_face:
+                continue
+            other_score = float(other[-1])
+            other_w = max(0.0, float(other[2]))
+            other_h = max(0.0, float(other[3]))
+            other_area = other_w * other_h
+            iou = self._compute_box_iou(best_face[:4], other[:4])
+            other_cx = float(other[0]) + other_w / 2.0
+            other_cy = float(other[1]) + other_h / 2.0
+            center_dist = math.hypot(other_cx - best_cx, other_cy - best_cy)
+
+            if (
+                other_score >= 0.78
+                and iou < 0.25
+                and center_dist > min_sep
+                and other_area >= max(best_area * 0.35, img_area * 0.025)
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Multiple faces detected. Please ensure only the senior citizen is in frame."
+                )
+
+        return best_face
+
+    @staticmethod
+    def _enhance_lighting_bgr(img: np.ndarray) -> np.ndarray:
+        """Mild LAB-space CLAHE luminance normalization for dim or backlit scenes."""
+        lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+        l_chan, a_chan, b_chan = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        l_eq = clahe.apply(l_chan)
+        return cv2.cvtColor(cv2.merge((l_eq, a_chan, b_chan)), cv2.COLOR_LAB2BGR)
+
+    def _detect_with_yunet_robust(self, work_img: np.ndarray) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """
+        Attempt YuNet detection on 0 deg, padded close-up, lighting-normalized,
+        and mobile EXIF-stripped rotated orientations.
+        Returns (frame_used, best_face) or None.
+        """
+        if self.detector is None:
+            return None
+
+        h, w = work_img.shape[:2]
+        pad_y, pad_x = max(16, int(h * 0.22)), max(16, int(w * 0.22))
+        padded = cv2.copyMakeBorder(work_img, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_REPLICATE)
+        enhanced = self._enhance_lighting_bgr(work_img)
+
+        candidates = [
+            work_img,
+            enhanced,
+            padded,
+            cv2.rotate(work_img, cv2.ROTATE_90_CLOCKWISE),
+            cv2.rotate(work_img, cv2.ROTATE_90_COUNTERCLOCKWISE),
+            cv2.rotate(work_img, cv2.ROTATE_180),
+        ]
+
+        for frame in candidates:
+            fh, fw = frame.shape[:2]
+            self.detector.setInputSize((fw, fh))
+            _, faces = self.detector.detect(frame)
+            if faces is not None and len(faces) > 0:
+                best_face = self._select_single_yunet_face(faces, fw, fh)
+                return frame, best_face
+        return None
 
     def assess_image_quality(self, gray_img: np.ndarray) -> float:
         """
@@ -115,52 +234,47 @@ class FaceRecognitionService:
         score = min(1.0, max(0.1, variance / 250.0))
         return round(float(score), 3)
 
-    def detect_face(self, img: np.ndarray) -> Tuple[np.ndarray, float]:
+    def detect_face_with_meta(self, img: np.ndarray) -> Tuple[np.ndarray, float, bool]:
         """
-        Detects exactly one face in the frame.
-        Uses DNN FaceDetectorYN if model weights are present,
-        or adaptive chrominance segmentation + morphology.
+        Detects exactly one face in the frame and returns
+        (aligned_or_cropped_face, quality_score, detected_by_yunet).
         """
-        h, w = img.shape[:2]
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        work_img = self._normalize_image_scale(img)
+        h, w = work_img.shape[:2]
+        gray = cv2.cvtColor(work_img, cv2.COLOR_BGR2GRAY)
         quality_score = self.assess_image_quality(gray)
 
         # 1. Try DNN FaceDetectorYN if configured
         if self.detector is not None:
             try:
-                self.detector.setInputSize((w, h))
-                _, faces = self.detector.detect(img)
-                if faces is not None and len(faces) > 0:
-                    prominent_faces = [f for f in faces if f[-1] >= 0.55]
-                    if len(prominent_faces) > 1:
-                        raise HTTPException(
-                            status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="Multiple faces detected. Please ensure only the senior citizen is in frame."
-                        )
-                    best_face = prominent_faces[0] if prominent_faces else faces[0]
+                yunet_result = self._detect_with_yunet_robust(work_img)
+                if yunet_result is not None:
+                    frame_used, best_face = yunet_result
+                    fh, fw = frame_used.shape[:2]
 
                     # Landmark-guided affine alignment with SFace (normalizes tilt, rotation, zoom)
                     if self.recognizer is not None:
                         try:
-                            aligned_face = self.recognizer.alignCrop(img, best_face)
-                            return aligned_face, quality_score
+                            aligned_face = self.recognizer.alignCrop(frame_used, best_face)
+                            return aligned_face, quality_score, True
                         except Exception as align_err:
-                            print(f"[FACE SERVICE] AlignCrop warning: {align_err}")
+                            logger.warning("AlignCrop warning: %s", align_err)
 
                     box = best_face[:4].astype(int)
                     x, y, bw, bh = box
                     x1 = max(0, x)
                     y1 = max(0, y)
-                    x2 = min(w, x + bw)
-                    y2 = min(h, y + bh)
-                    return img[y1:y2, x1:x2], quality_score
+                    x2 = min(fw, x + bw)
+                    y2 = min(fh, y + bh)
+                    if x2 > x1 and y2 > y1:
+                        return frame_used[y1:y2, x1:x2], quality_score, True
             except HTTPException:
                 raise
             except Exception as e:
-                print(f"[FACE SERVICE] YuNet detection error, continuing: {e}")
+                logger.warning("YuNet detection error, continuing: %s", e)
 
         # 2. Adaptive Chrominance (YCrCb) segmentation
-        ycrcb = cv2.cvtColor(img, cv2.COLOR_BGR2YCrCb)
+        ycrcb = cv2.cvtColor(work_img, cv2.COLOR_BGR2YCrCb)
         lower = np.array([0, 130, 75], dtype=np.uint8)
         upper = np.array([255, 175, 130], dtype=np.uint8)
         mask = cv2.inRange(ycrcb, lower, upper)
@@ -187,15 +301,12 @@ class FaceRecognitionService:
                     box_cy = by + bh / 2.0
                     dist = math.hypot(box_cx - frame_cx, box_cy - frame_cy)
 
-                    # Compute texture variance of the candidate bounding box
                     crop_gray = gray[by:by + bh, bx:bx + bw]
                     tex_var = float(cv2.Laplacian(crop_gray, cv2.CV_64F).var()) if crop_gray.size > 0 else 0.0
 
-                    # Reject featureless background walls, doors, or furniture
                     if tex_var < 8.0:
                         continue
 
-                    # Score rewards facial area, facial texture, and center-proximity
                     score = (area * np.sqrt(max(10.0, tex_var))) / (1.0 + (dist / (w * 0.35)) ** 2)
                     if score > best_score:
                         best_score = score
@@ -209,7 +320,7 @@ class FaceRecognitionService:
             y1 = max(0, by - pad_y)
             x2 = min(w, bx + bw + pad_x)
             y2 = min(h, by + bh + pad_y)
-            return img[y1:y2, x1:x2], quality_score
+            return work_img[y1:y2, x1:x2], quality_score, False
 
         # Fallback for centered portrait crops (e.g. oval viewfinder crops or synthetic test faces)
         aspect = float(w) / h
@@ -218,12 +329,17 @@ class FaceRecognitionService:
             crop_h = int(h * 0.85)
             x1 = max(0, (w - crop_w) // 2)
             y1 = max(0, (h - crop_h) // 2)
-            return img[y1:y1 + crop_h, x1:x1 + crop_w], quality_score
+            return work_img[y1:y1 + crop_h, x1:x1 + crop_w], quality_score, False
 
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No clear human face detected. Please face the camera directly in good lighting."
         )
+
+    def detect_face(self, img: np.ndarray) -> Tuple[np.ndarray, float]:
+        """Backward-compatible wrapper returning (face_crop, quality_score)."""
+        face_crop, quality_score, _ = self.detect_face_with_meta(img)
+        return face_crop, quality_score
 
     def verify_liveness(self, face_crop: np.ndarray) -> float:
         """
@@ -349,6 +465,78 @@ class FaceRecognitionService:
         ciphertext, iv, tag = encrypt_face_embedding(embedding_bytes)
         return ciphertext, iv, tag, quality_score, liveness_score
 
+    def _score_probe(
+        self,
+        face_crop: np.ndarray,
+        stored_embedding: bytes,
+        stored_vec: np.ndarray,
+        detected_by_yunet: bool,
+    ) -> Tuple[float, bytes, float]:
+        """Compute probe similarity, aligned active embedding bytes, and effective threshold."""
+        fresh_embedding = self.extract_embedding(face_crop)
+        fresh_vec = np.frombuffer(fresh_embedding, dtype=np.float32)
+
+        if len(stored_vec) != len(fresh_vec):
+            if len(stored_vec) == 512:
+                # Handle legacy profile with fallback extractor while still yielding 128-D SFace for upgrade
+                fallback_fresh = self._extract_fallback_512d_embedding(face_crop)
+                similarity = self.compute_similarity(fallback_fresh, stored_embedding)
+                threshold = self.legacy_real_match_threshold if detected_by_yunet else self.match_threshold
+                return similarity, fresh_embedding, threshold
+            return 0.0, fresh_embedding, self.match_threshold
+
+        similarity = self.compute_similarity(fresh_embedding, stored_embedding)
+        if detected_by_yunet and len(fresh_vec) == 128:
+            threshold = self.sface_real_match_threshold
+        else:
+            threshold = self.match_threshold
+        return similarity, fresh_embedding, threshold
+
+    def process_and_verify_detailed(
+        self,
+        image_bytes: bytes,
+        stored_profile: FaceProfile,
+    ) -> Tuple[bool, float, float, bytes, bool]:
+        """
+        Full verification pipeline returning:
+        (is_match, similarity_score, liveness_score, matched_embedding_bytes, detected_by_yunet).
+        Automatically checks horizontally mirrored orientation if cross-camera capture flips selfie axis.
+        """
+        img = self.validate_and_decode_image(image_bytes)
+        work_img = self._normalize_image_scale(img)
+        face_crop, _, detected_by_yunet = self.detect_face_with_meta(work_img)
+        liveness_score = self.verify_liveness(face_crop)
+
+        stored_embedding = decrypt_face_embedding(
+            stored_profile.encrypted_embedding,
+            stored_profile.encryption_iv,
+            stored_profile.encryption_tag
+        )
+        stored_vec = np.frombuffer(stored_embedding, dtype=np.float32)
+
+        similarity, matched_embedding, effective_threshold = self._score_probe(
+            face_crop, stored_embedding, stored_vec, detected_by_yunet
+        )
+
+        # Cross-device selfie mirror fallback (e.g. mirrored browser webcam vs un-mirrored mobile capture)
+        if similarity < effective_threshold and detected_by_yunet:
+            try:
+                flipped_img = cv2.flip(work_img, 1)
+                flip_crop, _, flip_yunet = self.detect_face_with_meta(flipped_img)
+                if flip_yunet:
+                    flip_sim, flip_emb, flip_thr = self._score_probe(
+                        flip_crop, stored_embedding, stored_vec, flip_yunet
+                    )
+                    if flip_sim > similarity:
+                        similarity = flip_sim
+                        matched_embedding = flip_emb
+                        effective_threshold = flip_thr
+            except Exception as flip_err:
+                logger.debug("Horizontal flip probe skipped: %s", flip_err)
+
+        is_match = similarity >= effective_threshold
+        return is_match, similarity, liveness_score, matched_embedding, detected_by_yunet
+
     def process_and_verify(
         self,
         image_bytes: bytes,
@@ -360,32 +548,9 @@ class FaceRecognitionService:
         extract fresh embedding -> decrypt stored embedding -> compute Cosine Similarity.
         Returns: (is_match, similarity_score, liveness_score)
         """
-        img = self.validate_and_decode_image(image_bytes)
-        face_crop, _ = self.detect_face(img)
-        liveness_score = self.verify_liveness(face_crop)
-
-        # Decrypt stored biometric embedding
-        stored_embedding = decrypt_face_embedding(
-            stored_profile.encrypted_embedding,
-            stored_profile.encryption_iv,
-            stored_profile.encryption_tag
+        is_match, similarity, liveness_score, _, _ = self.process_and_verify_detailed(
+            image_bytes, stored_profile
         )
-
-        fresh_embedding = self.extract_embedding(face_crop)
-        stored_vec = np.frombuffer(stored_embedding, dtype=np.float32)
-        fresh_vec = np.frombuffer(fresh_embedding, dtype=np.float32)
-
-        if len(stored_vec) != len(fresh_vec):
-            if len(stored_vec) == 512:
-                # Handle legacy profile with fallback extractor
-                fallback_fresh = self._extract_fallback_512d_embedding(face_crop)
-                similarity = self.compute_similarity(fallback_fresh, stored_embedding)
-            else:
-                similarity = 0.0
-        else:
-            similarity = self.compute_similarity(fresh_embedding, stored_embedding)
-
-        is_match = similarity >= self.match_threshold
         return is_match, similarity, liveness_score
 
 

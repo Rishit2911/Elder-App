@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
 import '../../../core/widgets/circular_sos_button.dart';
 import '../../../data/models/user_model.dart';
+import '../../../data/services/auth_api_service.dart';
 import '../../../core/utils/auth_navigation_helper.dart';
+import '../../../core/utils/voice_navigation_helper.dart';
 import '../subscriptions/subscription_management_screen.dart';
 
 class SeniorSettingsScreen extends StatefulWidget {
@@ -16,8 +19,67 @@ class SeniorSettingsScreen extends StatefulWidget {
 class _SeniorSettingsScreenState extends State<SeniorSettingsScreen> {
   bool _largeTextEnabled = true;
   bool _voiceAnnouncements = true;
-  bool _fallDetectionActive = true;
+  bool _emergencyReminders = true;
   String _selectedLanguage = 'English / हिंदी';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPrefs();
+  }
+
+  Future<void> _loadPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _largeTextEnabled = prefs.getBool('pref_large_text') ?? true;
+        _voiceAnnouncements = prefs.getBool('pref_voice_announcements') ?? true;
+        _emergencyReminders = prefs.getBool('pref_emergency_reminders') ?? true;
+        _selectedLanguage = prefs.getString('pref_app_language') ?? 'English / हिंदी';
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _savePref(String key, Object value) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (value is bool) {
+        await prefs.setBool(key, value);
+      } else if (value is String) {
+        await prefs.setString(key, value);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _pickLanguage() async {
+    const options = ['English / हिंदी', 'English', 'हिंदी (Hindi)', 'Hinglish'];
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Select Preferred Language', style: TextStyle(fontWeight: FontWeight.w800)),
+        children: options
+            .map(
+              (opt) => SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, opt),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(opt, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                    if (opt == _selectedLanguage)
+                      const Icon(Icons.check_circle_rounded, color: AppColors.primaryBlue, size: 18),
+                  ],
+                ),
+              ),
+            )
+            .toList(),
+      ),
+    );
+    if (chosen != null && mounted) {
+      setState(() => _selectedLanguage = chosen);
+      await _savePref('pref_app_language', chosen);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -74,31 +136,35 @@ class _SeniorSettingsScreenState extends State<SeniorSettingsScreen> {
                         ),
                       ),
                       const SizedBox(width: 14),
-                      const Expanded(
+                      Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Ramesh Sharma (Dadaji)',
-                              style: TextStyle(
+                              AuthApiService().currentUser?.fullName.isNotEmpty == true
+                                  ? AuthApiService().currentUser!.fullName
+                                  : 'SeniorCare Member',
+                              style: const TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.w900,
                                 color: AppColors.navy,
                               ),
                             ),
-                            SizedBox(height: 3),
+                            const SizedBox(height: 3),
                             Text(
-                              'Age 74 • Blood Group B+',
-                              style: TextStyle(
+                              AuthApiService().currentUser?.phoneNumber.isNotEmpty == true
+                                  ? AuthApiService().currentUser!.phoneNumber
+                                  : (AuthApiService().currentUser?.email ?? 'Authenticated Account'),
+                              style: const TextStyle(
                                 fontSize: 13,
                                 color: AppColors.textSecondary,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
-                            SizedBox(height: 4),
+                            const SizedBox(height: 4),
                             Text(
-                              'Elderly Seva ID: ES-74921',
-                              style: TextStyle(fontSize: 12, color: AppColors.primaryBlue, fontWeight: FontWeight.w700),
+                              'Role: ${(AuthApiService().currentUser?.role.name ?? 'senior').toUpperCase()}',
+                              style: const TextStyle(fontSize: 12, color: AppColors.primaryBlue, fontWeight: FontWeight.w700),
                             ),
                           ],
                         ),
@@ -138,6 +204,7 @@ class _SeniorSettingsScreenState extends State<SeniorSettingsScreen> {
                           setState(() {
                             _largeTextEnabled = val;
                           });
+                          _savePref('pref_large_text', val);
                         },
                       ),
                       const Divider(height: 1),
@@ -150,18 +217,20 @@ class _SeniorSettingsScreenState extends State<SeniorSettingsScreen> {
                           setState(() {
                             _voiceAnnouncements = val;
                           });
+                          _savePref('pref_voice_announcements', val);
                         },
                       ),
                       const Divider(height: 1),
                       SwitchListTile(
-                        value: _fallDetectionActive,
+                        value: _emergencyReminders,
                         activeThumbColor: AppColors.coralRed,
-                        title: const Text('Automatic Fall Detection', style: TextStyle(fontWeight: FontWeight.w700)),
-                        subtitle: const Text('Alerts emergency contacts if a sudden fall is detected'),
+                        title: const Text('Emergency Quick Access Reminders', style: TextStyle(fontWeight: FontWeight.w700)),
+                        subtitle: const Text('Keeps high-visibility SOS shortcut and missed-dose checkups enabled'),
                         onChanged: (val) {
                           setState(() {
-                            _fallDetectionActive = val;
+                            _emergencyReminders = val;
                           });
+                          _savePref('pref_emergency_reminders', val);
                         },
                       ),
                       const Divider(height: 1),
@@ -182,11 +251,7 @@ class _SeniorSettingsScreenState extends State<SeniorSettingsScreen> {
                         title: const Text('App Language', style: TextStyle(fontWeight: FontWeight.w700)),
                         subtitle: Text(_selectedLanguage),
                         trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
-                        onTap: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Language toggle: English / हिंदी')),
-                          );
-                        },
+                        onTap: _pickLanguage,
                       ),
                     ],
                   ),
@@ -207,7 +272,7 @@ class _SeniorSettingsScreenState extends State<SeniorSettingsScreen> {
                     onPressed: () async {
                       await performSignOut(
                         context,
-                        initialRole: UserRole.senior,
+                        initialRole: AuthApiService().currentUser?.role ?? UserRole.senior,
                       );
                     },
                     icon: const Icon(Icons.logout_rounded),
@@ -218,6 +283,11 @@ class _SeniorSettingsScreenState extends State<SeniorSettingsScreen> {
             ),
           ),
 
+          const Positioned(
+            left: 18,
+            bottom: 30,
+            child: VoiceCommandButton(),
+          ),
           // Floating circular SOS
           Positioned(
             right: 20,

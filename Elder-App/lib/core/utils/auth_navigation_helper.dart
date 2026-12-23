@@ -5,6 +5,7 @@ import '../../data/services/auth_api_service.dart';
 import '../../features/admin/admin_dashboard_screen.dart';
 import '../../features/auth/login_screen.dart';
 import '../../features/caregiver/caregiver_dashboard_screen.dart';
+import '../../features/doctor/doctor_dashboard_screen.dart';
 import '../../features/family/family_dashboard_screen.dart';
 import '../../features/senior/senior_dashboard_screen.dart';
 
@@ -39,6 +40,8 @@ Widget dashboardForRole(UserRole role) {
       return const FamilyDashboardScreen();
     case UserRole.caregiver:
       return const CaregiverDashboardScreen();
+    case UserRole.doctor:
+      return const DoctorDashboardScreen();
     case UserRole.admin:
       return const AdminDashboardScreen();
   }

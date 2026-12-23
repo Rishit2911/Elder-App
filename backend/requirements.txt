@@ -35,6 +35,8 @@ numpy>=1.26.0
 httpx>=0.27.0
 aiofiles>=23.2.1
 firebase-admin>=7.8.0
+paytmchecksum>=1.7.0
+pycryptodome>=3.20.0
 
 # AI & Knowledge Base (LangGraph / RAG)
 langgraph>=0.0.60
