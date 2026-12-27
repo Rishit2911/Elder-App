@@ -22,6 +22,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          android: true
 
       - name: Install dependencies
         run: flutter pub get
