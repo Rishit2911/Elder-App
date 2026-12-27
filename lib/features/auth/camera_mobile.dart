@@ -77,12 +77,20 @@ class WebCameraHelper {
     if (!isInitialized || _controller == null || !_controller!.value.isInitialized) {
       return const SizedBox.shrink();
     }
-    return FittedBox(
-      fit: BoxFit.cover,
-      child: SizedBox(
-        width: _controller!.value.previewSize?.height ?? 320,
-        height: _controller!.value.previewSize?.width ?? 400,
-        child: CameraPreview(_controller!),
+
+    return Transform.scale(
+      scaleX: -1,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(130),
+        child: ColoredBox(
+          color: Colors.black,
+          child: Center(
+            child: AspectRatio(
+              aspectRatio: 260 / 330,
+              child: CameraPreview(_controller!),
+            ),
+          ),
+        ),
       ),
     );
   }

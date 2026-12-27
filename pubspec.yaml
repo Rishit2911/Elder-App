@@ -48,14 +48,15 @@ dependencies:
   flutter_tts: ^4.2.5
 
   # Phase 6: Razorpay Payment Gateway
-  razorpay_flutter: ^1.4.7
+  # Temporarily disabled - SSL certificate issue blocking build
+  # razorpay_flutter: ^1.4.7
 
   # Location (Emergency SOS GPS)
   geolocator: ^14.0.1
   url_launcher: ^6.3.3
 
-  # Fall Detection (Accelerometer + Gyroscope)
-  sensors_plus: ^3.0.0
+  # Fall Detection (Accelerometer + Gyroscope) - Disabled due to SDK compatibility issues
+  # sensors_plus: ^3.1.0
   path_provider: ^2.1.6
   open_filex: ^5.0.0
   paytmpayments_allinonesdk: ^1.0.5

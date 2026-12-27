@@ -1,7 +1,9 @@
 import 'dart:async';
+
 import 'package:flutter/foundation.dart';
-import 'package:razorpay_flutter/razorpay_flutter.dart';
+
 import '../../core/utils/paytm_checkout_bridge.dart';
+import 'payment_service_razorpay_stub.dart';
 
 /// Payment Gateway Result Callbacks
 typedef OnPaymentSuccessCallback = void Function(
