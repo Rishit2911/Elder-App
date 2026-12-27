@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "services": [
+    {
+      "type": "web",
+      "name": "elder-seva-web",
+      "env": "static",
+      "staticPublishPath": "build/web",
+      "headers": [
+        {
+          "for": "/**",
+          "values": {
+            "X-Forwarded-Proto": "https"
+          }
+        }
+      ]
+    }
+  ]
+}

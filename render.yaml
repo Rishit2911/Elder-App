@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: elder-seva-web
+    env: static
+    buildCommand: ""
+    staticPublishPath: ./build/web
+    publishMode: manual
+    headers:
+      - for: /**
+        values:
+          X-Forwarded-Proto: https
+          X-Frame-Options: DENY
+          X-Content-Type-Options: nosniff
