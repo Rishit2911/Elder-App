@@ -7,24 +7,28 @@ on:
 
 jobs:
   build-apk:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.47.9
+          flutter-version: '3.24.0'
           channel: stable
+          cache: true
 
       - name: Install dependencies
         run: flutter pub get
 
       - name: Build APK
-        env:
-          ANDROID_HOME: ~/.local/share/Android/Sdk
-          ANDROID_SDK_ROOT: ~/.local/share/Android/Sdk
         run: |
           flutter build apk --release --dart-define=API_URL=https://elder-seva-api.onrender.com
 
@@ -33,3 +37,4 @@ jobs:
         with:
           name: elder-seva-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 7
