@@ -21,16 +21,13 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.0'
-          channel: stable
-          cache: true
+          channel: 'stable'
 
       - name: Install dependencies
         run: flutter pub get
 
       - name: Build APK
-        run: |
-          flutter build apk --release --dart-define=API_URL=https://elder-seva-api.onrender.com
+        run: flutter build apk --release --dart-define=API_URL=https://elder-seva-api.onrender.com
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
