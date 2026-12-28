@@ -14,25 +14,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Flutter
+      - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
 
-      - name: Get dependencies
+      - name: Install dependencies
         run: flutter pub get
-        working-directory: .
 
-      - name: Build iOS (no codesign)
-        run: flutter build ios --release --no-codesign
-        working-directory: .
+      - name: Build iOS app
+        run: flutter build ios --release --no-codesign --dart-define=API_URL=https://elder-seva-api.onrender.com
 
-      - name: Create IPA
+      - name: Create IPA from app bundle
         run: |
-          cd build/ios/iphoneos
           mkdir -p Payload
-          cp -r Runner.app Payload/
-          zip -r ../../../app.ipa Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          cd Payload
+          zip -r ../app.ipa .
+          cd ..
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
