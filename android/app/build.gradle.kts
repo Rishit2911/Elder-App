@@ -16,8 +16,8 @@ android {
 
     defaultConfig {
         applicationId = "com.example.elderly_seva"
-        minSdk = maxOf(flutter.minSdkVersion, 21)
-        targetSdk = flutter.targetSdkVersion
+        minSdk = maxOf(flutter.minSdkVersion, 23)
+        targetSdk = 35
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }

@@ -16,7 +16,7 @@ class HealthApiService {
   String? get token => _authService.accessToken;
   http.Client get _client => _authService.httpClient;
 
-  static const Duration _timeout = Duration(seconds: 15);
+  static const Duration _timeout = Duration(seconds: 25);
 
   Future<http.Response> _sendAuth(
     Future<http.Response> Function(Map<String, String> headers) fn,

@@ -303,5 +303,20 @@ void main() {
       expect(capturedBody?['notes'], 'False trigger resolved by daughter');
       expect(capturedBody?.containsKey('resolution_notes'), isFalse);
     });
+
+    test('AuthApiService.normalizeApiBaseUrl appends /api/v1 when omitted', () {
+      expect(
+        AuthApiService.normalizeApiBaseUrl('https://elder-seva-api.onrender.com'),
+        'https://elder-seva-api.onrender.com/api/v1',
+      );
+      expect(
+        AuthApiService.normalizeApiBaseUrl('https://elder-seva-api.onrender.com/'),
+        'https://elder-seva-api.onrender.com/api/v1',
+      );
+      expect(
+        AuthApiService.normalizeApiBaseUrl('https://elder-seva-api.onrender.com/api/v1/'),
+        'https://elder-seva-api.onrender.com/api/v1',
+      );
+    });
   });
 }

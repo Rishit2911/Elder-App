@@ -41,7 +41,7 @@ class ApiService {
     try {
       final uri = Uri.parse('$baseUrl/healthcare/seniors/$seniorId/dashboard-summary');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getDashboardSummary error: $e');
@@ -54,7 +54,7 @@ class ApiService {
     try {
       final uri = Uri.parse('$baseUrl/healthcare/seniors/$seniorId/medicines');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getSeniorMedicines error: $e');
@@ -79,7 +79,7 @@ class ApiService {
         if (reason != null) 'notes': reason,
       });
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] logMedicineAdherence error: $e');
@@ -92,7 +92,7 @@ class ApiService {
     try {
       final uri = Uri.parse('$baseUrl/healthcare/seniors/$seniorId/records?record_type=$recordType');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getHealthRecords error: $e');
@@ -118,7 +118,7 @@ class ApiService {
         'trigger_source': triggerSource,
       });
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] triggerSOS error: $e');
@@ -141,7 +141,7 @@ class ApiService {
         if (resolvedNotes != null) 'notes': resolvedNotes,
       });
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] resolveSOS error: $e');
@@ -154,7 +154,7 @@ class ApiService {
     try {
       final uri = Uri.parse('$baseUrl/emergency/contacts');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getEmergencyContacts error: $e');
@@ -172,7 +172,7 @@ class ApiService {
       final query = (city != null && city.isNotEmpty) ? '?city=${Uri.encodeComponent(city)}' : '';
       final uri = Uri.parse('$baseUrl/caregivers/search$query');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] searchCaregivers error: $e');
@@ -185,7 +185,7 @@ class ApiService {
     try {
       final uri = Uri.parse('$baseUrl/services');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       final parsed = _parseResponse(res);
       if (parsed['data'] is List) return parsed['data'] as List<dynamic>;
       return [];
@@ -219,7 +219,7 @@ class ApiService {
         if (specialInstructions != null && specialInstructions.isNotEmpty) 'special_instructions': specialInstructions,
       });
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] createCaregiverBooking error: $e');
@@ -232,7 +232,7 @@ class ApiService {
     try {
       final uri = Uri.parse('$baseUrl/bookings/my');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getMyBookings error: $e');
@@ -246,7 +246,7 @@ class ApiService {
       final uri = Uri.parse('$baseUrl/bookings/$bookingId/cancel');
       final body = jsonEncode({if (reason != null && reason.isNotEmpty) 'reason': reason});
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] cancelBooking error: $e');
@@ -269,7 +269,7 @@ class ApiService {
         if (reason != null && reason.isNotEmpty) 'reason': reason,
       });
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] rescheduleBooking error: $e');
@@ -298,7 +298,7 @@ class ApiService {
         if (vitalSugar != null) 'vital_sugar': vitalSugar,
       });
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] submitVisitReport error: $e');
@@ -329,7 +329,7 @@ class ApiService {
         if (conversationId != null) 'conversation_id': conversationId,
       });
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] chatWithAssistant error: $e');
@@ -350,7 +350,7 @@ class ApiService {
         'decision': decision,
       });
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] confirmAssistantAction error: $e');
@@ -368,7 +368,7 @@ class ApiService {
       };
       final uri = Uri.parse('$baseUrl/assistant/history').replace(queryParameters: queryParams.isEmpty ? null : queryParams);
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getChatHistory error (may be pending backend implementation): $e');
@@ -386,7 +386,7 @@ class ApiService {
         if (sessionId != null) 'session_id': sessionId,
       });
       final res = await _send((h) => _client.delete(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] clearChatHistory error (may be pending backend implementation): $e');
@@ -420,7 +420,7 @@ class ApiService {
       final uri = Uri.parse('$baseUrl/consultations/nearby-hospitals')
           .replace(queryParameters: params);
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getNearbyHospitals error: $e');
@@ -433,7 +433,7 @@ class ApiService {
     try {
       final uri = Uri.parse('$baseUrl/consultations/detect-location');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] detectApproximateLocation error: $e');
@@ -446,7 +446,7 @@ class ApiService {
     try {
       final uri = Uri.parse('$baseUrl/consultations/my-location');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 6));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getSavedLocation error: $e');
@@ -473,7 +473,7 @@ class ApiService {
         if (postalCode != null && postalCode.trim().isNotEmpty) 'postal_code': postalCode.trim(),
       });
       final res = await _send((h) => _client.put(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] saveUserLocation error: $e');
@@ -505,7 +505,7 @@ class ApiService {
       final uri = Uri.parse('$baseUrl/consultations/doctors')
           .replace(queryParameters: params.isEmpty ? null : params);
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getDoctors error: $e');
@@ -519,7 +519,7 @@ class ApiService {
       final param = seniorId != null ? '?senior_id=$seniorId' : '';
       final uri = Uri.parse('$baseUrl/consultations/family-doctor$param');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getFamilyDoctor error: $e');
@@ -536,7 +536,7 @@ class ApiService {
     try {
       final uri = Uri.parse('$baseUrl/family/links');
       final res = await _send((h) => _client.get(uri, headers: h))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] getFamilyLinks error: $e');
@@ -558,7 +558,7 @@ class ApiService {
         if (inviteeEmail != null) 'inviteeEmail': inviteeEmail,
       });
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] inviteFamilyMember error: $e');
@@ -586,7 +586,7 @@ class ApiService {
         'emergencyPriority': emergencyPriority,
       });
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       return _parseResponse(res);
     } catch (e) {
       debugPrint('[ApiService] approveFamilyLink error: $e');
@@ -602,7 +602,7 @@ class ApiService {
   Future<Map<String, dynamic>> getMyCaregiverProfile() async {
     final uri = Uri.parse('$baseUrl/caregivers/me');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -619,7 +619,7 @@ class ApiService {
       if (hourlyRate != null) 'hourly_rate': hourlyRate,
     });
     final res = await _send((h) => _client.put(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -627,7 +627,7 @@ class ApiService {
   Future<List<dynamic>> getMyCaregiverAvailability() async {
     final uri = Uri.parse('$baseUrl/caregivers/me/availability');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     final parsed = _parseResponse(res);
     return (parsed['data'] as List?) ?? [];
   }
@@ -645,7 +645,7 @@ class ApiService {
       'end_time': endTime,
     });
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -663,7 +663,7 @@ class ApiService {
       'end_time': endTime,
     });
     final res = await _send((h) => _client.put(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -671,7 +671,7 @@ class ApiService {
   Future<Map<String, dynamic>> deleteCaregiverAvailabilitySlot(String slotId) async {
     final uri = Uri.parse('$baseUrl/caregivers/me/availability/$slotId');
     final res = await _send((h) => _client.delete(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -679,7 +679,7 @@ class ApiService {
   Future<List<dynamic>> getMyCaregiverVerificationDocuments() async {
     final uri = Uri.parse('$baseUrl/caregivers/me/verification-documents');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     final parsed = _parseResponse(res);
     return (parsed['data'] as List?) ?? [];
   }
@@ -702,7 +702,7 @@ class ApiService {
       request.files.add(
         http.MultipartFile.fromBytes('file', fileBytes, filename: filename),
       );
-      final streamed = await request.send().timeout(const Duration(seconds: 15));
+      final streamed = await request.send().timeout(const Duration(seconds: 25));
       return await http.Response.fromStream(streamed);
     });
     return _parseResponse(res);
@@ -712,7 +712,7 @@ class ApiService {
   Future<Map<String, dynamic>> getBookingVisitReport(String bookingId) async {
     final uri = Uri.parse('$baseUrl/bookings/$bookingId/visit-report');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -721,7 +721,7 @@ class ApiService {
     final query = statusFilter != null ? '?status_filter=$statusFilter' : '';
     final uri = Uri.parse('$baseUrl/caregivers/me/bookings$query');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -729,7 +729,7 @@ class ApiService {
   Future<Map<String, dynamic>> acceptBooking(String bookingId) async {
     final uri = Uri.parse('$baseUrl/bookings/$bookingId/accept');
     final res = await _send((h) => _client.post(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -738,7 +738,7 @@ class ApiService {
     final uri = Uri.parse('$baseUrl/bookings/$bookingId/reject');
     final body = jsonEncode({if (reason != null) 'reason': reason});
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -750,7 +750,7 @@ class ApiService {
       if (longitude != null) 'longitude': longitude,
     });
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -762,7 +762,7 @@ class ApiService {
   Future<Map<String, dynamic>> getAdminOverview() async {
     final uri = Uri.parse('$baseUrl/admin/overview');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -770,7 +770,7 @@ class ApiService {
   Future<Map<String, dynamic>> getPendingCaregivers() async {
     final uri = Uri.parse('$baseUrl/admin/caregivers/pending');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -778,7 +778,7 @@ class ApiService {
   Future<Map<String, dynamic>> approveCaregiver(String caregiverId) async {
     final uri = Uri.parse('$baseUrl/admin/caregivers/$caregiverId/approve');
     final res = await _send((h) => _client.post(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -787,7 +787,7 @@ class ApiService {
     final uri = Uri.parse('$baseUrl/admin/caregivers/$caregiverId/reject');
     final body = jsonEncode({'decision': 'reject', if (reason != null) 'reason': reason});
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -796,7 +796,7 @@ class ApiService {
     final query = statusFilter != null ? '?status_filter=$statusFilter' : '';
     final uri = Uri.parse('$baseUrl/admin/bookings$query');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -805,7 +805,7 @@ class ApiService {
     final query = statusFilter != null ? '?status_filter=$statusFilter' : '';
     final uri = Uri.parse('$baseUrl/admin/disputes$query');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     final parsed = _parseResponse(res);
     return (parsed['data'] as List?) ?? [];
   }
@@ -815,7 +815,7 @@ class ApiService {
     final uri = Uri.parse('$baseUrl/admin/disputes/$disputeId/resolve');
     final body = jsonEncode({'status': status, 'resolution_notes': resolutionNotes});
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -824,7 +824,7 @@ class ApiService {
     final query = statusFilter != null ? '?status_filter=$statusFilter' : '';
     final uri = Uri.parse('$baseUrl/admin/payments$query');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -833,7 +833,7 @@ class ApiService {
     final query = statusFilter != null ? '?status_filter=$statusFilter' : '';
     final uri = Uri.parse('$baseUrl/admin/sos-alerts$query');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -842,7 +842,7 @@ class ApiService {
     final uri = Uri.parse('$baseUrl/admin/sos-alerts/$sosId/resolve');
     final body = jsonEncode({'resolution_status': 'resolved', if (notes != null) 'notes': notes});
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -851,7 +851,7 @@ class ApiService {
     final query = role != null ? '?role=$role' : '';
     final uri = Uri.parse('$baseUrl/admin/users$query');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -860,7 +860,7 @@ class ApiService {
     final query = statusFilter != null ? '?status_filter=$statusFilter' : '';
     final uri = Uri.parse('$baseUrl/admin/caregivers$query');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -869,7 +869,7 @@ class ApiService {
     final uri = Uri.parse('$baseUrl/admin/caregivers/$caregiverId/suspend');
     final body = jsonEncode({'decision': 'suspend', if (reason != null) 'reason': reason});
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -878,7 +878,7 @@ class ApiService {
     final uri = Uri.parse('$baseUrl/admin/caregivers/$caregiverId/reinstate');
     final body = jsonEncode({'decision': 'approve', if (reason != null) 'reason': reason});
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -886,7 +886,7 @@ class ApiService {
   Future<Map<String, dynamic>> getAllDoctorsAdmin() async {
     final uri = Uri.parse('$baseUrl/admin/doctors');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -894,7 +894,7 @@ class ApiService {
   Future<Map<String, dynamic>> verifyDoctorAdmin(String doctorId, {bool isVerified = true}) async {
     final uri = Uri.parse('$baseUrl/admin/doctors/$doctorId/verify?is_verified=$isVerified');
     final res = await _send((h) => _client.post(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -902,7 +902,7 @@ class ApiService {
   Future<Map<String, dynamic>> toggleDoctorActiveAdmin(String doctorId, {required bool isActive}) async {
     final uri = Uri.parse('$baseUrl/admin/doctors/$doctorId/toggle-active?is_active=$isActive');
     final res = await _send((h) => _client.post(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -910,7 +910,7 @@ class ApiService {
   Future<List<dynamic>> getAdminServices() async {
     final uri = Uri.parse('$baseUrl/admin/services');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     final parsed = _parseResponse(res);
     return (parsed['data'] as List?) ?? [];
   }
@@ -932,7 +932,7 @@ class ApiService {
       'minimum_hours': minimumHours,
     });
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -940,7 +940,7 @@ class ApiService {
   Future<Map<String, dynamic>> toggleUserActiveAdmin(String userId, {required bool isActive}) async {
     final uri = Uri.parse('$baseUrl/admin/users/$userId/toggle-active?is_active=$isActive');
     final res = await _send((h) => _client.post(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -948,7 +948,7 @@ class ApiService {
   Future<Map<String, dynamic>> getMyDoctorProfile() async {
     final uri = Uri.parse('$baseUrl/consultations/doctors/me');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -971,7 +971,7 @@ class ApiService {
       if (availableHours != null) 'available_hours': availableHours,
     });
     final res = await _send((h) => _client.put(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -997,7 +997,7 @@ class ApiService {
       if (notes != null && notes.isNotEmpty) 'notes': notes,
     });
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -1010,7 +1010,7 @@ class ApiService {
     final query = (seniorId != null && seniorId.isNotEmpty) ? '?senior_id=$seniorId' : '';
     final uri = Uri.parse('$baseUrl/consultations/appointments$query');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -1031,7 +1031,7 @@ class ApiService {
       'reason_for_consultation': reason,
     });
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -1049,7 +1049,7 @@ class ApiService {
       if (doctorNotes != null) 'doctor_notes': doctorNotes,
     });
     final res = await _send((h) => _client.patch(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 
@@ -1057,7 +1057,7 @@ class ApiService {
   Future<Map<String, dynamic>> revokeFamilyLink(String relationshipId) async {
     final uri = Uri.parse('$baseUrl/family/links/$relationshipId/revoke');
     final res = await _send((h) => _client.post(uri, headers: h))
-        .timeout(const Duration(seconds: 6));
+        .timeout(const Duration(seconds: 25));
     return _parseResponse(res);
   }
 

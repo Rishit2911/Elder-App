@@ -26,7 +26,7 @@ jobs:
         run: sudo xcode-select -s /Applications/Xcode.app
 
       - name: Build iOS app
-        run: flutter build ios --release --no-codesign --verbose --dart-define=API_URL=https://elder-seva-api.onrender.com
+        run: flutter build ios --release --no-codesign --verbose --dart-define=API_URL=https://elder-seva-api.onrender.com/api/v1
 
       - name: Create IPA from app bundle
         run: |

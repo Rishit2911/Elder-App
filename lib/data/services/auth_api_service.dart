@@ -52,11 +52,20 @@ class AuthApiService {
     return 'web';
   }
 
+  @visibleForTesting
+  static String normalizeApiBaseUrl(String rawUrl) {
+    final trimmed = rawUrl.trim().replaceFirst(RegExp(r'/+$'), '');
+    if (trimmed.isEmpty) return trimmed;
+    return trimmed.endsWith('/api/v1') ? trimmed : '$trimmed/api/v1';
+  }
+
   /// Base API URL for FastAPI backend
   /// Supports Web, Android Emulator (10.0.2.2), iOS Simulator, and custom build flags
   static String get defaultBaseUrl {
     const envUrl = String.fromEnvironment('API_URL');
-    if (envUrl.isNotEmpty) return envUrl;
+    if (envUrl.isNotEmpty) {
+      return normalizeApiBaseUrl(envUrl);
+    }
 
     if (kIsWeb) {
       if (Uri.base.scheme == 'https') {
@@ -167,7 +176,7 @@ class AuthApiService {
               'Authorization': 'Bearer $_accessToken',
             },
           )
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 25));
 
       if (meRes.statusCode == 200) {
         try {
@@ -242,7 +251,7 @@ class AuthApiService {
               'platform': currentPlatform,
             }),
           )
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
 
       if (res.statusCode == 200) {
         final decoded = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;

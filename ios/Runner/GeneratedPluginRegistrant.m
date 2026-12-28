@@ -54,12 +54,6 @@
 @import package_info_plus;
 #endif
 
-#if __has_include(<paytmpayments_allinonesdk/PaytmpaymentsAllinonesdkPlugin.h>)
-#import <paytmpayments_allinonesdk/PaytmpaymentsAllinonesdkPlugin.h>
-#else
-@import paytmpayments_allinonesdk;
-#endif
-
 #if __has_include(<shared_preferences_foundation/SharedPreferencesPlugin.h>)
 #import <shared_preferences_foundation/SharedPreferencesPlugin.h>
 #else
@@ -89,7 +83,6 @@
   [LocalAuthPlugin registerWithRegistrar:[registry registrarForPlugin:@"LocalAuthPlugin"]];
   [OpenFilePlugin registerWithRegistrar:[registry registrarForPlugin:@"OpenFilePlugin"]];
   [FPPPackageInfoPlusPlugin registerWithRegistrar:[registry registrarForPlugin:@"FPPPackageInfoPlusPlugin"]];
-  [PaytmpaymentsAllinonesdkPlugin registerWithRegistrar:[registry registrarForPlugin:@"PaytmpaymentsAllinonesdkPlugin"]];
   [SharedPreferencesPlugin registerWithRegistrar:[registry registrarForPlugin:@"SharedPreferencesPlugin"]];
   [SpeechToTextPlugin registerWithRegistrar:[registry registrarForPlugin:@"SpeechToTextPlugin"]];
   [URLLauncherPlugin registerWithRegistrar:[registry registrarForPlugin:@"URLLauncherPlugin"]];

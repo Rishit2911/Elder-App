@@ -51,8 +51,8 @@ class SubscriptionService {
       final uri = Uri.parse('$_baseUrl/subscriptions/plans');
       final res = (_auth.accessToken != null && _auth.accessToken!.isNotEmpty)
           ? await _send((h) => _client.get(uri, headers: h))
-              .timeout(const Duration(seconds: 5))
-          : await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 5));
+              .timeout(const Duration(seconds: 25))
+          : await _client.get(uri, headers: _headers).timeout(const Duration(seconds: 25));
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final data = jsonDecode(res.body);
         final list = (data['plans'] ?? data['data'] ?? data) as List;
@@ -69,7 +69,7 @@ class SubscriptionService {
   Future<UserSubscriptionModel> getCurrentSubscription() async {
     final uri = Uri.parse('$_baseUrl/subscriptions/current');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     if (res.statusCode >= 200 && res.statusCode < 300) {
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       _activeSubscription = UserSubscriptionModel.fromMap(data);
@@ -104,7 +104,7 @@ class SubscriptionService {
       });
 
       final res = await _send((h) => _client.post(uri, headers: h, body: body))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 25));
       if (res.statusCode >= 200 && res.statusCode < 300) {
         return jsonDecode(res.body) as Map<String, dynamic>;
       }
@@ -145,7 +145,7 @@ class SubscriptionService {
     });
 
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     if (res.statusCode >= 200 && res.statusCode < 300) {
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       final bool verified = data['is_verified'] == true;
@@ -187,7 +187,7 @@ class SubscriptionService {
   Future<List<Map<String, dynamic>>> getPaymentProviders() async {
     final uri = Uri.parse('$_baseUrl/payments/providers');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     if (res.statusCode >= 200 && res.statusCode < 300) {
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       return List<Map<String, dynamic>>.from(data['providers'] ?? const []);
@@ -213,7 +213,7 @@ class SubscriptionService {
     });
 
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 10));
+        .timeout(const Duration(seconds: 25));
     if (res.statusCode >= 200 && res.statusCode < 300) {
       return jsonDecode(res.body) as Map<String, dynamic>;
     }
@@ -248,7 +248,7 @@ class SubscriptionService {
     });
 
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 12));
+        .timeout(const Duration(seconds: 25));
     if (res.statusCode >= 200 && res.statusCode < 300) {
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       final bool verified = data['is_verified'] == true && data['status'] == 'captured';
@@ -300,7 +300,7 @@ class SubscriptionService {
   Future<Map<String, dynamic>> checkEntitlement() async {
     final uri = Uri.parse('$_baseUrl/subscriptions/entitlement');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     try {
       await getCurrentSubscription();
     } catch (_) {}
@@ -320,7 +320,7 @@ class SubscriptionService {
       if (reason != null && reason.isNotEmpty) 'reason': reason,
     });
     final res = await _send((h) => _client.post(uri, headers: h, body: body))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     if (res.statusCode >= 200 && res.statusCode < 300) {
       _activeSubscription = UserSubscriptionModel(
         id: _activeSubscription.id,
@@ -360,7 +360,7 @@ class SubscriptionService {
     });
     final res = await _send(
       (h) => _client.post(uri, headers: h, body: body),
-    ).timeout(const Duration(seconds: 5));
+    ).timeout(const Duration(seconds: 25));
     if (res.statusCode >= 200 && res.statusCode < 300) {
       _activeSubscription = UserSubscriptionModel(
         id: _activeSubscription.id,
@@ -392,7 +392,7 @@ class SubscriptionService {
   Future<List<PaymentTransactionModel>> getTransactionHistory() async {
     final uri = Uri.parse('$_baseUrl/payments/history');
     final res = await _send((h) => _client.get(uri, headers: h))
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 25));
     if (res.statusCode >= 200 && res.statusCode < 300) {
       final data = jsonDecode(res.body);
       final list = (data['transactions'] ?? data['data'] ?? data) as List;
