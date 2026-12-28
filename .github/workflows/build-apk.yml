@@ -37,7 +37,14 @@ jobs:
           flutter test --no-pub
 
       - name: Build APK
-        run: flutter build apk --release --verbose --dart-define=API_URL=https://elder-seva-api.onrender.com/api/v1
+        run: |
+          set -o pipefail
+          flutter build apk --release --verbose --dart-define=API_URL=https://elder-seva-api.onrender.com/api/v1 2>&1 | tee build_apk.log
+
+      - name: Report APK build failure details
+        if: failure()
+        run: |
+          tail -n 60 build_apk.log | python3 -c "import sys; txt=sys.stdin.read().strip(); print('::error::' + txt.replace('%','%25').replace('\r','').replace('\n','%0A'))"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
