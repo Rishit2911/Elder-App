@@ -39,12 +39,20 @@ jobs:
       - name: Build APK
         run: |
           set -o pipefail
-          flutter build apk --release --verbose --dart-define=API_URL=https://elder-seva-api.onrender.com/api/v1 2>&1 | tee build_apk.log
+          flutter build apk --release --dart-define=API_URL=https://elder-seva-api.onrender.com/api/v1 2>&1 | tee build_apk.log
 
       - name: Report APK build failure details
         if: failure()
         run: |
-          tail -n 60 build_apk.log | python3 -c "import sys; txt=sys.stdin.read().strip(); print('::error::' + txt.replace('%','%25').replace('\r','').replace('\n','%0A'))"
+          python3 -c '
+          with open("build_apk.log", errors="replace") as f:
+              lines = [l.rstrip() for l in f]
+          interesting = [l for i, l in enumerate(lines) if any(k in l for k in ("FAILURE:", "What went wrong", "Caused by:", "ERROR:", "Error:", "error:", "Execution failed", "Could not"))][:25]
+          if not interesting:
+              interesting = lines[-35:]
+          msg = "\n".join(interesting[:25])
+          print("::error::" + msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+          '
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
