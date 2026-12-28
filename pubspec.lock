@@ -704,14 +704,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.3.1"
-  paytmpayments_allinonesdk:
-    dependency: "direct main"
-    description:
-      name: paytmpayments_allinonesdk
-      sha256: "202a09f75545b8c1bb24f597ce868ee230c485abda5f3312454738df9a2c0a10"
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.0.5"
   petitparser:
     dependency: transitive
     description:

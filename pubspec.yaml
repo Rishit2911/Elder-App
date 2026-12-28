@@ -59,7 +59,8 @@ dependencies:
   # sensors_plus: ^3.1.0
   path_provider: ^2.1.6
   open_filex: ^5.0.0
-  paytmpayments_allinonesdk: ^1.0.5
+  # Temporarily disabled - repository conflict with Gradle 9's PREFER_SETTINGS mode
+  # paytmpayments_allinonesdk: ^1.0.5
   web: ^1.1.2
 
 dev_dependencies:
