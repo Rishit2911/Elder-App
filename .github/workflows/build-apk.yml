@@ -29,7 +29,7 @@ jobs:
         run: flutter pub get
 
       - name: Build APK
-        run: flutter build apk --release --dart-define=API_URL=https://elder-seva-api.onrender.com
+        run: flutter build apk --release --verbose --dart-define=API_URL=https://elder-seva-api.onrender.com
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
