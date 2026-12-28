@@ -2,12 +2,15 @@ services:
   - type: web
     name: elder-seva-web
     env: static
-    buildCommand: ""
+    buildCommand: flutter build web --dart-define=API_URL=https://elder-seva-api.onrender.com
     staticPublishPath: ./build/web
-    publishMode: manual
+    publishMode: automatic
     headers:
       - for: /**
         values:
           X-Forwarded-Proto: https
           X-Frame-Options: DENY
           X-Content-Type-Options: nosniff
+    envVars:
+      - key: API_URL
+        value: https://elder-seva-api.onrender.com
