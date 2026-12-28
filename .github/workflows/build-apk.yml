@@ -8,6 +8,7 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    # Updated workflow configuration
 
     steps:
       - uses: actions/checkout@v4
