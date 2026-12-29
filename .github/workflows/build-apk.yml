@@ -47,10 +47,16 @@ jobs:
           python3 -c '
           with open("build_apk.log", errors="replace") as f:
               lines = [l.rstrip() for l in f]
-          interesting = [l for i, l in enumerate(lines) if any(k in l for k in ("FAILURE:", "What went wrong", "Caused by:", "ERROR:", "Error:", "error:", "Execution failed", "Could not"))][:25]
-          if not interesting:
-              interesting = lines[-35:]
-          msg = "\n".join(interesting[:25])
+          out = []
+          for i, l in enumerate(lines):
+              if any(k in l for k in ("FAILURE:", "What went wrong", "Caused by:", "Execution failed", "Could not", "Exception:")):
+                  out.extend(lines[i:i+6])
+          if not out:
+              out = lines[-40:]
+          # deduplicate preserving order
+          seen = set()
+          uniq = [x for x in out if x.strip() and not (x in seen or seen.add(x))]
+          msg = "\n".join(uniq[:25])
           print("::error::" + msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
           '
 
