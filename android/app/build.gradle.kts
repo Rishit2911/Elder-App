@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.example.elderly_seva"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
