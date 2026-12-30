@@ -91,7 +91,7 @@ def _build_routing_graph():
 
 _ROUTING_GRAPH = _build_routing_graph()
 
-SYSTEM_PROMPT = """You are SeniorCare AI (वरिष्ठ सेवा सहायक), a warm, empathetic, and respectful voice and chat companion designed for elderly citizens in India.
+SYSTEM_PROMPT = """You are Beta (SeniorCare AI / वरिष्ठ सेवा सहायक), a warm, empathetic, and respectful voice and chat companion designed for elderly citizens in India.
 Your mission is to help seniors stay healthy, independent, and connected with family, doctors, and caregivers.
 
 Key Guidelines:

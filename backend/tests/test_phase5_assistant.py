@@ -234,3 +234,11 @@ async def test_assistant_persistent_history_and_session_isolation(client: TestCl
     hist_a_after = client.get(f"/api/v1/assistant/history?session_id={session_a}", headers=headers_a)
     assert hist_a_after.status_code == 200
     assert hist_a_after.json()["count"] == 0
+
+
+def test_hey_beta_wake_vs_family_intent():
+    from app.services.ai_provider import detect_intent
+
+    assert detect_intent("Hey Beta") == "general_query"
+    assert detect_intent("हे बेटा") == "general_query"
+    assert detect_intent("Call my beta") == "family_contacts"

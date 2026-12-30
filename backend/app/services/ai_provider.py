@@ -227,12 +227,26 @@ def detect_intent(text: str) -> str:
     if any(p in t for p in ("subscription", "membership", "plan", "billing", "सदस्यता")):
         return "subscriptions"
 
-    # Family & Emergency Contacts
+    # Standalone greeting / wake call addressed to the AI companion "Beta"
+    import re
+    if re.match(
+        r"^(?:(?:hey|hi|hello|ok|okay|namaste|good morning|good evening|हे|अरे|सुनो|नमस्ते)\s*)*"
+        r"(?:beta|बेटा)(?:\s*(?:ji|जी))?[\s,!?.।]*$",
+        t,
+    ):
+        return "general_query"
+
+    # Family & Emergency Contacts (strip leading wake prefix like "hey beta " first)
+    stripped_wake = re.sub(
+        r"^(?:(?:hey|hi|hello|ok|okay|namaste|हे|अरे|सुनो|नमस्ते)\s+)*(?:beta|बेटा)(?:\s+(?:ji|जी))?[\s,]+",
+        "",
+        t,
+    )
     family_patterns = [
         "family", "son", "daughter", "child", "beta", "beti", "parivar", "pariwar",
         "phone number", "call my", "परिवार", "बेटा", "बेटी"
     ]
-    if any(p in t for p in family_patterns):
+    if any(p in stripped_wake for p in family_patterns):
         return "family_contacts"
 
     return "general_query"
@@ -523,11 +537,11 @@ class MockLLMProvider(BaseLLMProvider):
 
         else:
             if lang == "hi":
-                content = "नमस्ते! मैं आपका वरिष्ठ सेवा सहायक हूँ। मैं आपकी दवाइयों, स्वास्थ्य रिकॉर्ड, केयरगिवर या किसी भी सहायता में मदद कर सकता हूँ। आप क्या जानना चाहते हैं?"
+                content = "नमस्ते! मैं Beta हूँ, आपका वरिष्ठ सेवा सहायक। मैं आपकी दवाइयों, स्वास्थ्य रिकॉर्ड, केयरगिवर या किसी भी सहायता में मदद कर सकता हूँ। आप क्या जानना चाहते हैं?"
             elif lang == "hinglish":
-                content = "Namaste! Main aapka SeniorCare assistant hoon. Main aapki dawaiyo, health reports, caregiver bookings ya kisi bhi zaroorat me madad kar sakta hoon. Batayein main kya kar sakta hoon?"
+                content = "Namaste! Main Beta hoon, aapka SeniorCare assistant. Main aapki dawaiyo, health reports, caregiver bookings ya kisi bhi zaroorat me madad kar sakta hoon. Batayein main kya kar sakta hoon?"
             else:
-                content = "Hello! I am your SeniorCare assistant. I can assist you with your medicines, vitals, health records, caregiver visits, or connect you with family. How may I help you today?"
+                content = "Hello! I am Beta, your SeniorCare assistant. I can assist you with your medicines, vitals, health records, caregiver visits, or connect you with family. How may I help you today?"
 
         return {
             "content": content,
