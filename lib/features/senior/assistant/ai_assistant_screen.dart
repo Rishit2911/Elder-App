@@ -156,7 +156,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
     _messages.add(
       ChatMessageModel(
         id: 'msg-welcome-0',
-        text: 'नमस्ते! I am RAM, your personal AI healthcare companion. '
+        text: 'नमस्ते! I am Beta, your personal AI healthcare companion. '
             'You can ask me about your medicines, blood pressure, doctor visits, '
             'or press the microphone to talk to me in Hindi or English.',
         sender: MessageSender.assistant,
@@ -444,7 +444,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
           ],
         ),
         content: const Text(
-          'Do you want to clear your conversation history with RAM? This will reset the current screen.',
+          'Do you want to clear your conversation history with Beta? This will reset the current screen.',
           style: TextStyle(fontSize: 15, height: 1.4),
         ),
         actions: [
@@ -534,7 +534,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'RAM AI Assistant',
+                    'Beta AI Assistant',
                     style: TextStyle(
                       fontSize: 17,
                       fontWeight: FontWeight.w900,
@@ -567,7 +567,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
                     color: wakeOn ? Colors.white : AppColors.primaryBlue,
                   ),
                   label: Text(
-                    wakeOn ? 'RAM ON' : 'Say RAM',
+                    wakeOn ? 'Beta ON' : 'Say Beta',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w800,
@@ -660,7 +660,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
                       const SizedBox(width: 8),
                       const Expanded(
                         child: Text(
-                          'RAM is speaking to you...',
+                          'Beta is speaking to you...',
                           style: TextStyle(
                             fontSize: 13,
                             color: Color(0xFF1E6C47),
@@ -693,11 +693,11 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
                   final phase = _wakeCoordinator.phase;
                   final isAwake = phase == WakeWordPhase.awakeListening;
                   final isProc = phase == WakeWordPhase.processing;
-                  String statusLabel = 'Hands-Free Active: Say "RAM" or "Hey RAM" followed by your question';
+                  String statusLabel = 'Hands-Free Active: Say "Beta" or "Hey Beta" followed by your question';
                   if (isAwake) {
                     statusLabel = _wakeCoordinator.heardPreview.isNotEmpty
-                        ? 'RAM heard: "${_wakeCoordinator.heardPreview}"'
-                        : 'RAM is listening... Speak your command now';
+                        ? 'Beta heard: "${_wakeCoordinator.heardPreview}"'
+                        : 'Beta is listening... Speak your command now';
                   } else if (isProc) {
                     statusLabel = 'Processing your voice request...';
                   }
@@ -935,7 +935,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
                           textInputAction: TextInputAction.send,
                           onSubmitted: _sendQuery,
                           decoration: InputDecoration(
-                            hintText: _isListening ? 'Listening to voice...' : 'Ask RAM anything (हिंदी / Eng)...',
+                            hintText: _isListening ? 'Listening to voice...' : 'Ask Beta anything (हिंदी / Eng)...',
                             hintStyle: const TextStyle(fontSize: 14.5, color: AppColors.textLight),
                             contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                             border: InputBorder.none,
@@ -994,7 +994,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
             ),
             const SizedBox(height: 18),
             const Text(
-              'Meet RAM, Your AI Companion',
+              'Meet Beta, Your AI Companion',
               style: TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w900,
@@ -1004,7 +1004,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> with SingleTicker
             const SizedBox(height: 8),
             const Text(
               'Tap the microphone or choose a question below. '
-              'RAM speaks Hindi and English, and can check your medicine timings, '
+              'Beta speaks Hindi and English, and can check your medicine timings, '
               'vitals, or connect you to family and doctors.',
               textAlign: TextAlign.center,
               style: TextStyle(

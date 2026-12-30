@@ -14,11 +14,11 @@ class FallDetectionService {
   StreamSubscription<GyroscopeEvent>? _gyroscopeSubscription;
   Timer? _confirmTimer;
 
-  static const double _impactThreshold = 19.5;
-  static const double _moderateImpactThreshold = 15.0;
+  static const double _impactThreshold = 18.0;
+  static const double _moderateImpactThreshold = 14.5;
   static const double _freeFallThreshold = 4.5;
-  static const double _suddenJumpThreshold = 8.5;
-  static const double _gyroscopeThreshold = 2.2;
+  static const double _suddenJumpThreshold = 7.5;
+  static const double _gyroscopeThreshold = 2.0;
   static const int _cooldownTimeMs = 10000;
 
   bool _isFallDetectionActive = false;

@@ -1187,7 +1187,7 @@ class _HomeTabState extends State<HomeTab> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Meet RAM',
+                      'Meet Beta',
                       style: TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w900,

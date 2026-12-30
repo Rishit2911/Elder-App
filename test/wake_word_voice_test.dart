@@ -112,32 +112,33 @@ void main() {
     await WakeWordCoordinator().stop();
   });
 
-  test('WakeWordHelper detects RAM in English, Hinglish, Hindi and ignores false substrings', () {
-    final standalone1 = WakeWordHelper.parseUtterance('Hey Ram');
+  test('WakeWordHelper detects Beta in English, Hinglish, Hindi and ignores false substrings', () {
+    final standalone1 = WakeWordHelper.parseUtterance('Hey Beta');
     expect(standalone1.wakeWordDetected, isTrue);
     expect(standalone1.hasCommand, isFalse);
 
-    final standaloneHi = WakeWordHelper.parseUtterance('हे राम जी');
+    final standaloneHi = WakeWordHelper.parseUtterance('हे बेटा जी');
     expect(standaloneHi.wakeWordDetected, isTrue);
     expect(standaloneHi.hasCommand, isFalse);
 
-    final oneShotEn = WakeWordHelper.parseUtterance('Hey Ram show my medicines');
+    final oneShotEn = WakeWordHelper.parseUtterance('Hey Beta show my medicines');
     expect(oneShotEn.wakeWordDetected, isTrue);
     expect(oneShotEn.hasCommand, isTrue);
     expect(oneShotEn.commandText, 'show my medicines');
 
-    final oneShotHi = WakeWordHelper.parseUtterance('राम मेरी दवाई कब है');
+    final oneShotHi = WakeWordHelper.parseUtterance('बेटा मेरी दवाई कब है');
     expect(oneShotHi.wakeWordDetected, isTrue);
     expect(oneShotHi.hasCommand, isTrue);
     expect(oneShotHi.commandText, 'मेरी दवाई कब है');
 
     // Non-wake substrings must NOT false trigger
     expect(WakeWordHelper.parseUtterance('take paracetamol 500mg').wakeWordDetected, isFalse);
-    expect(WakeWordHelper.parseUtterance('show program schedule').wakeWordDetected, isFalse);
-    expect(WakeWordHelper.parseUtterance('send telegram to family').wakeWordDetected, isFalse);
+    expect(WakeWordHelper.parseUtterance('check my diabetes level').wakeWordDetected, isFalse);
+    expect(WakeWordHelper.parseUtterance('improve metabolism').wakeWordDetected, isFalse);
+    expect(WakeWordHelper.parseUtterance('learn the alphabet').wakeWordDetected, isFalse);
   });
 
-  testWidgets('AIAssistantScreen Say RAM wake-word mode hears Hey Ram command, calls API, and speaks reply', (tester) async {
+  testWidgets('AIAssistantScreen Say Beta wake-word mode hears Hey Beta command, calls API, and speaks reply', (tester) async {
     final mockSpeech = MockWakeSpeechService();
     final api = ApiService();
     addTearDown(() => api.testHttpClient = null);
@@ -173,16 +174,16 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
 
-    // Turn ON "Say RAM" wake word mode
-    await tester.tap(find.text('Say RAM'));
+    // Turn ON "Say Beta" wake word mode
+    await tester.tap(find.text('Say Beta'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
 
-    expect(find.text('RAM ON'), findsOneWidget);
+    expect(find.text('Beta ON'), findsOneWidget);
     expect(WakeWordCoordinator().phase, WakeWordPhase.standby);
 
-    // 1. Two-step wake: user says just "Hey Ram"
-    mockSpeech.simulateSpeech('Hey Ram');
+    // 1. Two-step wake: user says just "Hey Beta"
+    mockSpeech.simulateSpeech('Hey Beta');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(WakeWordCoordinator().phase, WakeWordPhase.awakeListening);
@@ -206,7 +207,7 @@ void main() {
     expect(WakeWordCoordinator().isEnabled, isFalse);
   });
 
-  testWidgets('VoiceCommandButton displays Hey RAM toggle alongside Speak / बोलें', (tester) async {
+  testWidgets('VoiceCommandButton displays Hey Beta toggle alongside Speak / बोलें', (tester) async {
     final mockSpeech = MockWakeSpeechService();
     final api = ApiService();
     addTearDown(() => api.testHttpClient = null);
@@ -234,16 +235,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.text('Speak / बोलें'), findsOneWidget);
-    expect(find.text('Hey RAM'), findsOneWidget);
+    expect(find.text('Hey Beta'), findsOneWidget);
 
-    await tester.tap(find.text('Hey RAM'));
+    await tester.tap(find.text('Hey Beta'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('RAM ON'), findsOneWidget);
-    expect(find.text('Say "RAM"...'), findsOneWidget);
+    expect(find.text('Beta ON'), findsOneWidget);
+    expect(find.text('Say "Beta"...'), findsOneWidget);
 
     // One-shot command while standby
-    mockSpeech.simulateSpeech('Ram open my hospitals');
+    mockSpeech.simulateSpeech('Beta open my hospitals');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 1400));
     await tester.pump(const Duration(milliseconds: 200));
@@ -266,7 +267,7 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(find.text('Hey RAM'));
+    await tester.tap(find.text('Hey Beta'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(WakeWordCoordinator().phase, WakeWordPhase.standby);
@@ -281,7 +282,7 @@ void main() {
 
     // Two-step wake should not trigger duplicate concurrent startListening calls
     final callsBeforeWake = mockSpeech.listenCalls;
-    mockSpeech.simulateSpeech('Hey Ram');
+    mockSpeech.simulateSpeech('Hey Beta');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(WakeWordCoordinator().phase, WakeWordPhase.awakeListening);

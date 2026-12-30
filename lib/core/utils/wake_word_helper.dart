@@ -25,10 +25,10 @@ class WakeWordParseResult {
 
 class WakeWordHelper {
   // Matches standalone wake words in English, Hinglish, and Hindi Devanagari:
-  // "Ram", "Hey Ram", "Hi Ram", "Hello Ram", "OK Ram", "Ram ji", "हे राम", "राम जी", "राम", etc.
-  // Strict boundaries prevent false positives on words like "paracetamol", "program", "diagram", or "ramnagar".
+  // "Beta", "Hey Beta", "Hi Beta", "Hello Beta", "OK Beta", "Beta ji", "हे बेटा", "बेटा जी", "बेटा", etc.
+  // Strict boundaries prevent false positives on substrings like "alphabet", "diabetes", or "metabolism".
   static final RegExp _wakePattern = RegExp(
-    r'(?:^|[\s,।.!?])(?:(?:hey|hi|hello|ok|okay|listen|suno|arey|oye|namaste)\s+)?(?:ram(?:\s+ji)?|ramji|raam(?:\s+ji)?)(?=$|[\s,।.!?:;\-])|(?:^|[\s,।.!?])(?:(?:hey|ok|okay)\s+rom)(?=$|[\s,।.!?:;\-])|(?:^|[\s,।.!?])(?:(?:हे|अरे|ओ|सुनो|नमस्ते)\s+)?(?:राम(?:\s*जी)?|रामजी)(?=$|[\s,।.!?:;\-])',
+    r'(?:^|[\s,।.!?])(?:(?:hey|hi|hello|ok|okay|listen|suno|arey|oye|namaste)\s+)?(?:beta(?:\s+ji)?|betaji)(?=$|[\s,।.!?:;\-])|(?:^|[\s,।.!?])(?:(?:हे|अरे|ओ|सुनो|नमस्ते)\s+)?(?:बेटा(?:\s*जी)?|बेटाजी)(?=$|[\s,।.!?:;\-])',
     caseSensitive: false,
     unicode: true,
   );
@@ -38,7 +38,7 @@ class WakeWordHelper {
     unicode: true,
   );
 
-  /// Parse an STT utterance to detect whether the "RAM" wake word was spoken
+  /// Parse an STT utterance to detect whether the "Beta" wake word was spoken
   /// and extract any trailing command in the same sentence.
   static WakeWordParseResult parseUtterance(String rawText) {
     final trimmed = rawText.trim();
@@ -52,14 +52,14 @@ class WakeWordHelper {
     }
 
     var after = trimmed.substring(match.end).replaceFirst(_leadingPunctAndFillers, '').trim();
-    // Strip optional polite filler if someone says "Ram please check..." -> "check..."
+    // Strip optional polite filler if someone says "Beta please check..." -> "check..."
     if (after.toLowerCase() == 'ji' || after == 'जी' || after.toLowerCase() == 'please') {
       after = '';
     }
     return WakeWordParseResult(wakeWordDetected: true, commandText: after);
   }
 
-  /// Remove a leading wake word from a manual mic utterance if the user still said "Ram ...".
+  /// Remove a leading wake word from a manual mic utterance if the user still said "Beta ...".
   static String stripOptionalWakePrefix(String rawText) {
     final parsed = parseUtterance(rawText);
     if (parsed.wakeWordDetected && parsed.hasCommand) {
@@ -69,7 +69,7 @@ class WakeWordHelper {
   }
 }
 
-/// App-wide hands-free "Say RAM" wake-word coordinator (like "Hey Siri").
+/// App-wide hands-free "Say Beta" wake-word coordinator (like "Hey Siri").
 class WakeWordCoordinator extends ChangeNotifier {
   static final WakeWordCoordinator _instance = WakeWordCoordinator._internal();
   factory WakeWordCoordinator() => _instance;

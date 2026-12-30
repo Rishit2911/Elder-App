@@ -17,17 +17,19 @@ from app.models.users import DoctorProfile, FamilyProfile, SeniorProfile, User
 
 class AIAssistantService:
     """
-    RAM AI Assistant service.
+    Beta AI Assistant service.
     Builds senior-specific context from PostgreSQL health/care records and
     generates grounded Hindi/English responses without fabricated data.
     """
 
     def __init__(self) -> None:
-        self.model_name = "ram-grounded-v1"
+        self.model_name = "beta-grounded-v1"
 
     def detect_intent(self, message: str) -> Optional[str]:
         msg_lower = message.lower()
 
+        if any(kw in msg_lower or kw in message for kw in ["hey beta", "ok beta", "hi beta", "hello beta", "हे बेटा"]):
+            return "greeting"
         if any(kw in msg_lower or kw in message for kw in ["दवाई", "दवा", "medicine", "tablet", "pill", "medication"]):
             return "medicine_schedule_query"
         if any(
@@ -43,7 +45,7 @@ class AIAssistantService:
             return "family_contact_query"
         if any(kw in msg_lower or kw in message for kw in ["reminder", "याद", "alarm", "schedule"]):
             return "reminder_query"
-        if any(kw in msg_lower or kw in message for kw in ["hello", "hi", "namaste", "नमस्ते", "ram"]):
+        if any(kw in msg_lower or kw in message for kw in ["hello", "hi", "namaste", "नमस्ते", "beta"]):
             return "greeting"
         return None
 
@@ -358,10 +360,10 @@ class AIAssistantService:
 
         # Greeting or general fallback
         reply = (
-            f"Hello {name}! I am RAM, your personal healthcare assistant. "
+            f"Hello {name}! I am Beta, your personal healthcare assistant. "
             "You can ask me about your recorded medicines, vital readings, doctor visits, reminders, or emergency help."
             if use_en
-            else f"नमस्ते {name}! मैं RAM हूँ, आपका personal healthcare assistant। "
+            else f"नमस्ते {name}! मैं Beta हूँ, आपका personal healthcare assistant। "
             "आप मुझसे अपनी रिकॉर्ड की गई दवाई, ब्लड प्रेशर, डॉक्टर विजिट, रिमाइंडर या emergency के बारे में पूछ सकते हैं।"
         )
         return reply, intent, action_triggered

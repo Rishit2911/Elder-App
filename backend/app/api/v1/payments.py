@@ -255,7 +255,7 @@ _CATALOG = [
         "features": [
             "24x7 Emergency SOS Alert",
             "Medicine Reminders & Adherence Tracking",
-            "Bilingual RAM AI Health Assistant",
+            "Bilingual Beta AI Health Assistant",
             "Doctor Clinic Directory & Family Doctor Info",
             "Emergency Contact Notification",
         ],
@@ -289,7 +289,7 @@ _CATALOG = [
         "features": [
             "Everything in Family Care",
             "Priority Caregiver Matching & Scheduling",
-            "Unlimited RAM AI Assistant Conversations",
+            "Unlimited Beta AI Assistant Conversations",
             "Dedicated Emergency Helpline Guidance",
             "Visit Reports & Vitals Trend History",
             "Multi-Device Family Dashboard Sync",

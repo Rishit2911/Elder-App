@@ -186,7 +186,7 @@ class MoreTab extends StatelessWidget {
           ),
 
           _buildServiceTile(
-            title: 'Ask RAM AI Assistant',
+            title: 'Ask Beta AI Assistant',
             subtitle: 'Voice-enabled Hindi & English care assistant',
             icon: Icons.auto_awesome_rounded,
             iconColor: AppColors.mintGreen,

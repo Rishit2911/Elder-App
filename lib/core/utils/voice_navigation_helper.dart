@@ -113,13 +113,13 @@ class VoiceCommandButton extends StatelessWidget {
 
         String? chipLabel;
         if (phase == WakeWordPhase.standby) {
-          chipLabel = 'Say "RAM"...';
+          chipLabel = 'Say "Beta"...';
         } else if (phase == WakeWordPhase.awakeListening) {
           chipLabel = coordinator.heardPreview.isNotEmpty
               ? 'Heard: "${coordinator.heardPreview}"'
-              : 'RAM listening... Speak now';
+              : 'Beta listening... Speak now';
         } else if (phase == WakeWordPhase.processing) {
-          chipLabel = 'RAM processing...';
+          chipLabel = 'Beta processing...';
         }
 
         return Column(
@@ -237,7 +237,7 @@ class VoiceCommandButton extends StatelessWidget {
                           ),
                           const SizedBox(width: 5),
                           Text(
-                            isActive ? 'RAM ON' : 'Hey RAM',
+                            isActive ? 'Beta ON' : 'Hey Beta',
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w800,
@@ -333,7 +333,7 @@ class _GlobalVoiceCommandSheetState extends State<_GlobalVoiceCommandSheet> {
     };
     setState(() {
       _isListening = true;
-      _statusText = 'Listening... Speak in Hindi or English (say "RAM ..." or command)';
+      _statusText = 'Listening... Speak in Hindi or English (say "Beta ..." or command)';
     });
     final ok = await widget.speech.startListening(
       onResult: (text) {
@@ -489,7 +489,7 @@ class _GlobalVoiceCommandSheetState extends State<_GlobalVoiceCommandSheet> {
               const SizedBox(width: 10),
               const Expanded(
                 child: Text(
-                  'Voice Navigation & RAM Assistant',
+                  'Voice Navigation & Beta Assistant',
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.navy),
                 ),
               ),

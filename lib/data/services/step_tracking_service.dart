@@ -93,16 +93,16 @@ class StepTrackingService {
 
     final linearDelta = mag - _gravityEstimate;
 
-    if (linearDelta < -0.35) {
+    if (linearDelta < -0.30) {
       _armedForPeak = true;
       return false;
     }
 
-    if (_armedForPeak && linearDelta >= 1.35 && linearDelta <= 12.0) {
+    if (_armedForPeak && linearDelta >= 1.15 && linearDelta <= 12.0) {
       final elapsedMs = _lastStepTime != null
           ? now.difference(_lastStepTime!).inMilliseconds
           : 1000;
-      if (elapsedMs >= 280) {
+      if (elapsedMs >= 300) {
         _armedForPeak = false;
         _lastStepTime = now;
         _currentSteps++;
