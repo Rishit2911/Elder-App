@@ -8,7 +8,8 @@ from alembic import context
 # Import your application's settings and metadata
 from app.core.config import settings
 from app.database.base import Base
-import app.models  # Ensures all 37 models are registered with Base.metadata
+from app.database.connection import normalize_async_database_url
+import app.models  # Ensures all ORM models are registered with Base.metadata
 
 config = context.config
 
@@ -17,8 +18,10 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+_ASYNC_URL, _ASYNC_CONNECT_ARGS = normalize_async_database_url(settings.DATABASE_URL)
+
 # Override sqlalchemy.url from our application settings (escape % for configparser)
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
+config.set_main_option("sqlalchemy.url", _ASYNC_URL.replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:
@@ -44,12 +47,13 @@ def do_run_migrations(connection: Connection) -> None:
 async def run_async_migrations() -> None:
     """Run migrations in 'online' mode with async engine."""
     configuration = config.get_section(config.config_ini_section)
-    configuration["sqlalchemy.url"] = settings.DATABASE_URL
+    configuration["sqlalchemy.url"] = _ASYNC_URL
 
     connectable = async_engine_from_config(
         configuration,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=_ASYNC_CONNECT_ARGS,
     )
 
     async with connectable.connect() as connection:
