@@ -34,9 +34,10 @@ class _FallDetectionOverlayState extends State<FallDetectionOverlay>
 
     _progress = Tween(begin: 1.0, end: 0.0).animate(_controller)
       ..addListener(() {
+        if (!mounted) return;
         setState(() {
-          _remainingSeconds = (widget.countdownSeconds * (1 - _progress.value)).ceil();
-          if (_remainingSeconds < 1) _remainingSeconds = 0;
+          _remainingSeconds = (_progress.value * widget.countdownSeconds).ceil();
+          if (_remainingSeconds < 0) _remainingSeconds = 0;
         });
       })
       ..addStatusListener((status) {

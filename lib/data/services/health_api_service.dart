@@ -458,6 +458,7 @@ class HealthApiService {
     required double latitude,
     required double longitude,
     String? approximateAddress,
+    String triggerSource = 'in_app_button',
   }) async {
     final url = '$baseUrl/emergency/sos';
     final response = await _sendAuth(
@@ -469,7 +470,7 @@ class HealthApiService {
               'latitude': latitude,
               'longitude': longitude,
               'approximate_address': approximateAddress ?? 'Current Senior Location',
-              'trigger_source': 'in_app_button',
+              'trigger_source': triggerSource,
               'battery_level_percent': 90,
             }),
           )

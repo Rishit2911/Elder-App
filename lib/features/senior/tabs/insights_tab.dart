@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../data/models/medicine_model.dart';
 import '../../../data/services/api_service.dart';
 import '../../../data/services/auth_api_service.dart';
 import '../../../data/services/health_api_service.dart';
+import '../../../data/services/step_tracking_service.dart';
+import '../walking_history_screen.dart';
 
 class InsightsTab extends StatefulWidget {
   const InsightsTab({super.key});
@@ -16,16 +19,37 @@ class _InsightsTabState extends State<InsightsTab> {
   final AuthApiService _auth = AuthApiService();
   final ApiService _api = ApiService();
   final HealthApiService _healthApi = HealthApiService();
+  final StepTrackingService _stepService = StepTrackingService();
 
   bool _isLoading = false;
   List<Map<String, dynamic>> _vitalRecords = [];
   List<MedicineModel> _medicines = [];
+  int _currentSteps = 0;
+  int _dailyGoal = 8000;
+  StreamSubscription<int>? _stepSub;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _currentSteps = _stepService.getCurrentSteps();
+    _dailyGoal = _stepService.dailyGoal;
+    _stepSub = _stepService.stepCountStream.listen((steps) {
+      if (mounted) {
+        setState(() {
+          _currentSteps = steps;
+          _dailyGoal = _stepService.dailyGoal;
+        });
+      }
+    });
+    _stepService.init();
     _loadInsights();
+  }
+
+  @override
+  void dispose() {
+    _stepSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadInsights() async {
@@ -194,6 +218,28 @@ class _InsightsTabState extends State<InsightsTab> {
               statusColor: latest != null && hr != null ? AppColors.mintGreen : AppColors.textSecondary,
               icon: Icons.monitor_heart_rounded,
               color: AppColors.mintGreen,
+            ),
+            const SizedBox(height: 14),
+            GestureDetector(
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => WalkingHistoryScreen(
+                      initialSteps: _currentSteps,
+                      initialGoal: _dailyGoal,
+                    ),
+                  ),
+                );
+              },
+              child: _buildMetricCard(
+                title: 'Steps Walked',
+                currentValue: '$_currentSteps / $_dailyGoal',
+                status: 'Tap to view 7-day walking history',
+                statusColor: AppColors.primaryBlue,
+                icon: Icons.directions_walk_rounded,
+                color: const Color(0xFF7C3AED),
+              ),
             ),
             const SizedBox(height: 14),
             _buildMetricCard(

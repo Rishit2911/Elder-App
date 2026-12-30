@@ -41,7 +41,6 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
   // Fall detection overlay state
   bool _isFallOverlayVisible = false;
   int _fallCountdownSeconds = 10;
-  FallEvent? _pendingFallEvent;
 
   @override
   void initState() {
@@ -66,15 +65,12 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
       setState(() {
         _isFallOverlayVisible = true;
         _fallCountdownSeconds = 10;
-        _pendingFallEvent = event;
       });
-      _startFallCountdownTimer();
     } else if (event.status == FallStatus.detected) {
       _triggerEmergencyDispatch();
     } else if (event.status == FallStatus.falseAlarm) {
       setState(() {
         _isFallOverlayVisible = false;
-        _pendingFallEvent = null;
       });
     }
   }
@@ -83,24 +79,6 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
     if (!mounted) return;
     setState(() {
       _isFallOverlayVisible = false;
-      _pendingFallEvent = null;
-    });
-  }
-
-  void _startFallCountdownTimer() {
-    Future.doWhile(() async {
-      await Future.delayed(const Duration(seconds: 1));
-      if (!mounted) return false;
-      setState(() {
-        if (_fallCountdownSeconds > 0) {
-          _fallCountdownSeconds--;
-        }
-      });
-      return _fallCountdownSeconds > 0;
-    }).then((_) {
-      if (mounted && _isFallOverlayVisible && _pendingFallEvent != null) {
-        _confirmFallSOS();
-      }
     });
   }
 
@@ -108,7 +86,6 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
     _fallDetectionService.resolveFall();
     setState(() {
       _isFallOverlayVisible = false;
-      _pendingFallEvent = null;
     });
   }
 
@@ -598,6 +575,34 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
     );
   }
 
+  Future<void> _sendSmsWithGps([SOSContactModel? specificContact]) async {
+    final target = specificContact ?? (_contacts.isNotEmpty ? _contacts.first : null);
+    if (target == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Add an emergency contact first to send an SOS SMS.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return;
+    }
+
+    final pos = _currentPosition ?? await _resolveLiveLocation();
+    if (!mounted) return;
+    final body = pos != null
+        ? 'EMERGENCY SOS! I need urgent help. My live GPS location: https://www.google.com/maps/search/?api=1&query=${pos.latitude.toStringAsFixed(6)},${pos.longitude.toStringAsFixed(6)}'
+        : 'EMERGENCY SOS! I need urgent help right now. Please call me immediately.';
+
+    await ExternalActionHelper.launchSmsMessage(
+      context,
+      target.phoneNumber,
+      recipientName: target.name,
+      body: body,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Stack(
@@ -732,18 +737,88 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                                     ],
                                   ),
                                   const SizedBox(height: 8),
-                                  ElevatedButton(
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: AppColors.navy,
-                                      minimumSize: const Size(120, 36),
-                                    ),
-                                    onPressed: _resolveActiveSOS,
-                                    child: const Text('I am Safe (Dismiss Alert)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    alignment: WrapAlignment.center,
+                                    children: [
+                                      ElevatedButton.icon(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: AppColors.coralRed,
+                                          foregroundColor: Colors.white,
+                                          minimumSize: const Size(120, 36),
+                                        ),
+                                        onPressed: () => _sendSmsWithGps(),
+                                        icon: const Icon(Icons.sms_rounded, size: 16),
+                                        label: const Text('Send GPS SMS', style: TextStyle(fontSize: 12)),
+                                      ),
+                                      ElevatedButton(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: AppColors.navy,
+                                          minimumSize: const Size(120, 36),
+                                        ),
+                                        onPressed: _resolveActiveSOS,
+                                        child: const Text('I am Safe (Dismiss Alert)', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
                             ),
                           ],
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(height: 16),
+
+                    // Automatic Fall Detection Status & Safe Demo Test
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: AppColors.cardBorder),
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(
+                            backgroundColor: AppColors.mintBg,
+                            child: const Icon(Icons.personal_injury_rounded, color: AppColors.mintGreen),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _fallDetectionService.isFallDetectionActive
+                                      ? 'Fall Detection: Active'
+                                      : 'Fall Detection: Standby',
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.navy,
+                                  ),
+                                ),
+                                const Text(
+                                  'Monitors sudden drop & impact with 10s cancel countdown',
+                                  style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            onPressed: _fallDetectionService.simulateFallAlert,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.coralRed,
+                              side: const BorderSide(color: AppColors.coralRed),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            ),
+                            child: const Text('Test Alert', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                          ),
                         ],
                       ),
                     ),
@@ -877,6 +952,11 @@ class _EmergencySosScreenState extends State<EmergencySosScreen> {
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
+                                IconButton(
+                                  icon: const Icon(Icons.sms_rounded, color: AppColors.primaryBlue, size: 20),
+                                  tooltip: 'Send SOS GPS via SMS',
+                                  onPressed: () => _sendSmsWithGps(contact),
+                                ),
                                 ElevatedButton.icon(
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: contact.isPrimary

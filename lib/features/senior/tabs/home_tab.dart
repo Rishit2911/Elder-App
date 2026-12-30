@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../data/models/medicine_model.dart';
 import '../../../data/services/api_service.dart';
 import '../../../data/services/auth_api_service.dart';
 import '../../../data/services/health_api_service.dart';
+import '../../../data/services/step_tracking_service.dart';
 import '../medicines/medicines_screen.dart';
 import '../medicines/widgets/transparent_bottle_widget.dart';
 import '../doctor/doctor_consultation_screen.dart';
@@ -12,6 +14,7 @@ import '../hospitals/nearby_hospitals_screen.dart';
 import '../assistant/ai_assistant_screen.dart';
 import '../profile/senior_settings_screen.dart';
 import '../health_records/health_records_screen.dart';
+import '../walking_history_screen.dart';
 import '../../emergency/emergency_sos_screen.dart';
 import '../../notifications/notifications_activity_screen.dart';
 
@@ -31,9 +34,13 @@ class _HomeTabState extends State<HomeTab> {
   final AuthApiService _auth = AuthApiService();
   final HealthApiService _healthApi = HealthApiService();
   final ApiService _api = ApiService();
+  final StepTrackingService _stepService = StepTrackingService();
+  StreamSubscription<int>? _stepSubscription;
 
   List<MedicineModel> medicines = [];
   int _familyCount = 0;
+  int _currentSteps = 0;
+  int _dailyGoal = 8000;
   String _bpValue = '--';
   String _bpStatus = 'Not recorded';
   String _sugarValue = '--';
@@ -45,6 +52,33 @@ class _HomeTabState extends State<HomeTab> {
   void initState() {
     super.initState();
     _loadDashboardData();
+    _initSteps();
+  }
+
+  @override
+  void dispose() {
+    _stepSubscription?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _initSteps() async {
+    _currentSteps = _stepService.getCurrentSteps();
+    _dailyGoal = _stepService.dailyGoal;
+    _stepSubscription = _stepService.stepCountStream.listen((steps) {
+      if (mounted) {
+        setState(() {
+          _currentSteps = steps;
+          _dailyGoal = _stepService.dailyGoal;
+        });
+      }
+    });
+    await _stepService.init();
+    if (mounted) {
+      setState(() {
+        _currentSteps = _stepService.getCurrentSteps();
+        _dailyGoal = _stepService.dailyGoal;
+      });
+    }
   }
 
   Future<void> _loadDashboardData() async {
@@ -873,6 +907,56 @@ class _HomeTabState extends State<HomeTab> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 10),
+          InkWell(
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => WalkingHistoryScreen(
+                    initialSteps: _currentSteps,
+                    initialGoal: _dailyGoal,
+                  ),
+                ),
+              );
+            },
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF5F3FF),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFFDDD6FE)),
+              ),
+              child: Row(
+                children: [
+                  const CircleAvatar(
+                    radius: 20,
+                    backgroundColor: Colors.white,
+                    child: Icon(Icons.directions_walk_rounded, color: Color(0xFF7C3AED)),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Steps Walked Today',
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: AppColors.navy),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$_currentSteps / $_dailyGoal steps • Tap for 7-day history',
+                          style: const TextStyle(fontSize: 12, color: AppColors.textSecondary, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right_rounded, color: Color(0xFF7C3AED)),
+                ],
+              ),
+            ),
           ),
         ],
       ),

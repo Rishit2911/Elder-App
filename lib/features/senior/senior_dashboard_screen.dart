@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/utils/voice_navigation_helper.dart';
 import '../../core/widgets/circular_sos_button.dart';
+import '../../data/services/health_api_service.dart';
+import '../emergency/services/fall_detection_service.dart';
+import '../emergency/widgets/fall_detection_overlay.dart';
 import 'tabs/home_tab.dart';
 import 'tabs/reminders_tab.dart';
 import 'tabs/insights_tab.dart';
@@ -22,11 +26,102 @@ class SeniorDashboardScreen extends StatefulWidget {
 
 class _SeniorDashboardScreenState extends State<SeniorDashboardScreen> {
   late int _selectedIndex;
+  late final FallDetectionService _fallDetectionService;
+  bool _isFallOverlayVisible = false;
 
   @override
   void initState() {
     super.initState();
     _selectedIndex = widget.initialTab;
+    _fallDetectionService = FallDetectionService(
+      onFallDetected: _onFallDetected,
+      onFallResolved: () {
+        if (mounted) {
+          setState(() => _isFallOverlayVisible = false);
+        }
+      },
+    )..startFallDetection();
+  }
+
+  @override
+  void dispose() {
+    _fallDetectionService.dispose();
+    super.dispose();
+  }
+
+  void _onFallDetected(FallEvent event) {
+    if (!mounted) return;
+    final routeIsCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    if (!routeIsCurrent) return;
+
+    if (event.status == FallStatus.potential) {
+      setState(() => _isFallOverlayVisible = true);
+    } else if (event.status == FallStatus.detected) {
+      _dispatchAutomaticFallSos();
+    } else if (event.status == FallStatus.falseAlarm) {
+      setState(() => _isFallOverlayVisible = false);
+    }
+  }
+
+  void _cancelFallAlert() {
+    _fallDetectionService.resolveFall();
+    if (mounted) {
+      setState(() => _isFallOverlayVisible = false);
+    }
+  }
+
+  Future<void> _confirmFallSos() async {
+    _cancelFallAlert();
+    await _dispatchAutomaticFallSos();
+  }
+
+  Future<void> _dispatchAutomaticFallSos() async {
+    try {
+      double lat = 0.0;
+      double lng = 0.0;
+      String approxAddress = 'Automatic Fall Detection Alert';
+
+      try {
+        final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+        if (serviceEnabled) {
+          var permission = await Geolocator.checkPermission();
+          if (permission == LocationPermission.always ||
+              permission == LocationPermission.whileInUse) {
+            final pos = await Geolocator.getCurrentPosition(
+              locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+            ).timeout(const Duration(seconds: 6));
+            lat = pos.latitude;
+            lng = pos.longitude;
+            approxAddress = 'Fall Alert GPS (${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)})';
+          }
+        }
+      } catch (_) {}
+
+      await HealthApiService().triggerSOS(
+        latitude: lat,
+        longitude: lng,
+        approximateAddress: approxAddress,
+        triggerSource: 'fall_detection',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('FALL DETECTED! Emergency SOS dispatched to your family & responders.'),
+            backgroundColor: AppColors.coralRed,
+            duration: Duration(seconds: 6),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Fall detected, could not reach server: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
   }
 
   void _onTabTapped(int index) {
@@ -85,6 +180,13 @@ class _SeniorDashboardScreenState extends State<SeniorDashboardScreen> {
             bottom: 88,
             child: const CircularSOSButton(),
           ),
+
+          if (_isFallOverlayVisible)
+            FallDetectionOverlay(
+              countdownSeconds: 10,
+              onCancelSOS: _cancelFallAlert,
+              onConfirmSOS: _confirmFallSos,
+            ),
         ],
       ),
       bottomNavigationBar: _buildBottomNavigationBar(),
